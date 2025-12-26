@@ -524,7 +524,7 @@ app.post("/api/send_sms", async (req, res) => {
 
 // API to manually trigger a notification to the Driver App from the Dashboard
 // Inside your Node.js server.js
-const DRIVER_BACKEND_URL = process.env.DRIVER_BACKEND_URL";
+const DRIVER_BACKEND_URL = process.env.DRIVER_BACKEND_URL || "http://localhost:6000";
 
 app.post("/api/notify_driver_app", async (req, res) => {
   try {
@@ -564,6 +564,7 @@ app.post("/api/notify_driver_app", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
