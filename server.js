@@ -12,21 +12,21 @@ app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
+// Configuration from process.env
+const MONGO_URI = process.env.MONGO_URI;
+const ORDERS_DB = process.env.ORDERS_DB;
+const ORDERS_COL = process.env.ORDERS_COL;
+const DRIVERS_DB = process.env.DRIVERS_DB;
+const DRIVERS_COL = process.env.DRIVERS_COL;
+const PORT = process.env.PORT || 5001;
 
-const MONGO_URI =
-  "mongodb://mongo:UKyGcBeFAxSdFvhlvQyFfQyZgcdqSmtK@yamabiko.proxy.rlwy.net:58959";
-const ORDERS_DB = "tolo_delivery";
-const ORDERS_COL = "deliveries";
-const DRIVERS_DB = "drivers";
-const DRIVERS_COL = "drivers";
-const PORT = 5001;
+const AFRO_TOKEN = process.env.AFRO_TOKEN;
+const AFRO_SENDER_ID = process.env.AFRO_SENDER_ID;
 
 let ordersCol;
 let driversCol;
 
 
-const AFRO_TOKEN= "eyJhbGciOiJIUzI1NiJ9.eyJpZGVudGlmaWVyIjoiU2xKaEVpdFNLNzFlaG9UcnY5WEFCY0NSSk5ieklvcmwiLCJleHAiOjE5MDkyNDkwMDYsImlhdCI6MTc1MTQ4MjYwNiwianRpIjoiNjNkMDhlMjAtYjJiZC00NTFhLWJmZTItZjllOTY1NGM0ZDFjIn0.tZdEa1p19HZ9q_WuhSI9tDDeeKlHlOvDqgT5rl1S39o"
-const AFRO_SENDER_ID= "e80ad9d8-adf3-463f-80f4-7c4b39f7f164"
 
 
 /* ---------------- HELPERS ---------------- */
@@ -530,4 +530,5 @@ app.post("/api/send_sms", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
