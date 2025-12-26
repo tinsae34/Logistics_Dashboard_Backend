@@ -409,10 +409,16 @@ app.post("/api/create_delivery", async (req, res) => {
       price
     } = req.body;
 
-    // Format timestamp as "YYYY-MM-DD HH:MM:SS"
+    // --- FIX: ADDIS ABABA TIMESTAMP (UTC+3) ---
     const now = new Date();
-    const timestamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ` +
-                      `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+    // Add 3 hours (3 * 60 * 60 * 1000 ms) to UTC time
+    const etTime = new Date(now.getTime() + (3 * 60 * 60 * 1000));
+    
+    const timestamp = etTime.toISOString()
+      .replace(/T/, ' ')      // Replace T with a space
+      .replace(/\..+/, '');   // Remove milliseconds and Z
+    // Result format: "2025-12-26 13:22:50"
+    // ------------------------------------------
 
     const newOrder = {
       username,
@@ -428,7 +434,7 @@ app.post("/api/create_delivery", async (req, res) => {
       payment_from_sender_or_receiver,
       delivery_type,
       price: price !== undefined && price !== null ? Number(price) : null,
-      timestamp, // formatted timestamp
+      timestamp, // Corrected Ethiopian timestamp
       status: "pending",
     };
 
@@ -444,7 +450,6 @@ app.post("/api/create_delivery", async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 });
-
 
 async function sendSms(phoneNumber, message) {
   try {
@@ -525,3 +530,4 @@ app.post("/api/send_sms", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
