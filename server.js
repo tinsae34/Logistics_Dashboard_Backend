@@ -522,6 +522,39 @@ app.post("/api/send_sms", async (req, res) => {
   }
 });
 
+// API to manually trigger a notification to the Driver App from the Dashboard
+app.post("/api/notify_driver_app", async (req, res) => {
+  try {
+    const { delivery_id, driver_id } = req.body;
+
+    if (!delivery_id || !driver_id) {
+      return res.status(400).json({ success: false, error: "Missing IDs" });
+    }
+
+    // 1. Fetch the latest delivery data
+    const delivery = await ordersCol.findOne({ _id: safeObjectId(delivery_id) });
+    if (!delivery) return res.status(404).json({ success: false, error: "Delivery not found" });
+
+    // 2. Format the payload for the mobile app
+    const payload = {
+      ...delivery,
+      _id: delivery._id.toString(),
+      type: "URGENT_ASSIGNMENT",
+      server_time: new Date().toISOString()
+    };
+
+    // 3. Emit to the specific driver's socket room
+    // The driver app must have joined a room named after their driver_id
+    io.to(driver_id).emit("driver_new_order", payload);
+
+    console.log(`🔔 App Notification sent to Driver: ${driver_id} for Order: ${delivery_id}`);
+    
+    res.json({ success: true, message: "Notification sent to driver app" });
+  } catch (err) {
+    console.error("❌ App notification failed:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 /* ---------------- START ---------------- */
 (async () => {
@@ -530,5 +563,6 @@ app.post("/api/send_sms", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
