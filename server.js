@@ -6,8 +6,8 @@ const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
 const app = express();
-const crypto = require("crypto"); // Add this import at the very top
-const INTERNAL_SECRET = process.env.SECRET_KEY; /
+const crypto = require("crypto"); 
+const INTERNAL_SECRET = process.env.SECRET_KEY; 
 app.use(cors());
 app.use(express.json());
 
@@ -587,6 +587,7 @@ app.post("/api/notify_driver_app", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
