@@ -89,24 +89,45 @@ io.on("connection", async (socket) => {
     "init_orders",
     orders.map((o) => ({ ...o, _id: o._id.toString() }))
   );
-    // 🔥 RECEIVE NEW ORDER FROM BOT AND BROADCAST
-  socket.on("new_order", async (order) => {
-    try {
-      const _id = safeObjectId(order._id);
-      if (!_id) return;
 
-      // Always fetch fresh data from DB
-      const saved = await ordersCol.findOne({ _id });
-      if (!saved) return;
+  //  SECURELY RECEIVE NEW ORDER FROM BOT AND BROADCAST
+    socket.on("new_order", async (data) => {
+        try {
+            // 1. Security Check: Verify HMAC Signature
+            if (!INTERNAL_SECRET) {
+                console.error("❌ INTERNAL_SECRET_KEY is missing in backend variables!");
+                return;
+            }
 
-      io.emit("order_created", {
-        ...saved,
-        _id: saved._id.toString(),
-      });
-    } catch (err) {
-      console.error("❌ new_order broadcast failed:", err);
-    }
-  });
+            const msg = `${data._id}${data.timestamp}`;
+            const expectedSig = crypto
+                .createHmac("sha256", INTERNAL_SECRET)
+                .update(msg)
+                .digest("hex");
+
+            if (data.internal_sig !== expectedSig) {
+                console.error("🚫 FAKE ORDER DETECTED: Signature mismatch from source:", data.source);
+                return; // Stop here, do not broadcast fake data
+            }
+
+            console.log("✅ Secure Order Verified from:", data.source);
+
+            // 2. Fetch fresh data from DB using the ID
+            const _id = safeObjectId(data._id);
+            if (!_id) return;
+
+            const saved = await ordersCol.findOne({ _id });
+            if (!saved) return;
+
+            // 3. Broadcast to all Dashboards
+            io.emit("order_created", {
+                ...saved,
+                _id: saved._id.toString(),
+            });
+        } catch (err) {
+            console.error("❌ new_order broadcast failed:", err);
+        }
+    });
 
   // Generic update
   socket.on("update_order", async ({ order_id, updates }, ack) => {
@@ -566,6 +587,7 @@ app.post("/api/notify_driver_app", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
