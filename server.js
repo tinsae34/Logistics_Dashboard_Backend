@@ -6,27 +6,27 @@ const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
 const app = express();
+const PDFDocument = require("pdfkit-table");
+
 app.use(cors());
 app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
-// Configuration from process.env
+
 const MONGO_URI = process.env.MONGO_URI;
 const ORDERS_DB = process.env.ORDERS_DB;
 const ORDERS_COL = process.env.ORDERS_COL;
 const DRIVERS_DB = process.env.DRIVERS_DB;
 const DRIVERS_COL = process.env.DRIVERS_COL;
 const PORT = process.env.PORT || 5001;
-
-const AFRO_TOKEN = process.env.AFRO_TOKEN;
-const AFRO_SENDER_ID = process.env.AFRO_SENDER_ID;
-
 let ordersCol;
 let driversCol;
 
 
+const AFRO_TOKEN = process.env.AFRO_TOKEN;
+const AFRO_SENDER_ID = process.env.AFRO_SENDER_ID;
 
 
 /* ---------------- HELPERS ---------------- */
@@ -87,9 +87,8 @@ io.on("connection", async (socket) => {
     "init_orders",
     orders.map((o) => ({ ...o, _id: o._id.toString() }))
   );
-
-  // RECEIVE NEW ORDER FROM BOT AND BROADCAST
-    socket.on("new_order", async (order) => {
+    // 🔥 RECEIVE NEW ORDER FROM BOT AND BROADCAST
+  socket.on("new_order", async (order) => {
     try {
       const _id = safeObjectId(order._id);
       if (!_id) return;
@@ -107,29 +106,29 @@ io.on("connection", async (socket) => {
     }
   });
 
-
   // Generic update
   socket.on("update_order", async ({ order_id, updates }, ack) => {
-    try {
-      const _id = safeObjectId(order_id);
-      if (!_id) return ack({ success: false, message: "Invalid ID" });
+  try {
+    const _id = safeObjectId(order_id);
+    if (!_id) return ack({ success: false, message: "Invalid ID" });
 
-      const res = await ordersCol.findOneAndUpdate(
-        { _id },
-        { $set: updates },
-        { returnDocument: "after" }
-      );
+    const resDoc = await ordersCol.findOneAndUpdate(
+      { _id },
+      { $set: updates },
+      { returnDocument: "after" }
+    );
 
-      if (!res.value)
-        return ack({ success: false, message: "Order not found" });
+    // FIX: Check 'resDoc' directly, not 'res.value'
+    if (!resDoc)
+      return ack({ success: false, message: "Order not found" });
 
-      broadcastUpdate(res.value);
-      ack({ success: true });
-    } catch (err) {
-      console.error(err);
-      ack({ success: false });
-    }
-  });
+    broadcastUpdate(resDoc);
+    ack({ success: true });
+  } catch (err) {
+    console.error(err);
+    ack({ success: false });
+  }
+});
   socket.on("join_driver", (driverId) => {
     if (!driverId) return;
       socket.join(driverId);
@@ -314,26 +313,30 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
     if (status === "unsuccessful" && reason)
       update.unsuccess_reason = reason;
 
+    // FIX: Remove '.value'. The document is returned directly in newer drivers.
     const result = await ordersCol.findOneAndUpdate(
       { _id },
       { $set: update },
       { returnDocument: "after" }
     );
 
+    // If result is null, the document wasn't found
+    if (!result) {
+      return res.status(404).json({ error: "Order not found" });
+    }
+
     const order = {
-      ...result.value,
-      _id: result.value._id.toString(),
+      ...result,
+      _id: result._id.toString(),
     };
 
     io.emit("order_updated", order);
-
     res.json(order);
   } catch (err) {
     console.error("update_delivery_status failed:", err);
     res.status(500).json({ error: "Server error" });
   }
 });
-
 // Update single field (price / delivery_type)
 app.post("/api/update_delivery_field/:id", async (req, res) => {
   try {
@@ -411,16 +414,10 @@ app.post("/api/create_delivery", async (req, res) => {
       price
     } = req.body;
 
-    // --- FIX: ADDIS ABABA TIMESTAMP (UTC+3) ---
+    // Format timestamp as "YYYY-MM-DD HH:MM:SS"
     const now = new Date();
-    // Add 3 hours (3 * 60 * 60 * 1000 ms) to UTC time
-    const etTime = new Date(now.getTime() + (3 * 60 * 60 * 1000));
-    
-    const timestamp = etTime.toISOString()
-      .replace(/T/, ' ')      // Replace T with a space
-      .replace(/\..+/, '');   // Remove milliseconds and Z
-    // Result format: "2025-12-26 13:22:50"
-    // ------------------------------------------
+    const timestamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ` +
+                      `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
 
     const newOrder = {
       username,
@@ -436,7 +433,7 @@ app.post("/api/create_delivery", async (req, res) => {
       payment_from_sender_or_receiver,
       delivery_type,
       price: price !== undefined && price !== null ? Number(price) : null,
-      timestamp, // Corrected Ethiopian timestamp
+      timestamp, // formatted timestamp
       status: "pending",
     };
 
@@ -452,6 +449,7 @@ app.post("/api/create_delivery", async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 });
+
 
 async function sendSms(phoneNumber, message) {
   try {
@@ -524,39 +522,714 @@ app.post("/api/send_sms", async (req, res) => {
   }
 });
 
-// API to manually trigger a notification to the Driver App from the Dashboard
-// Inside your Node.js server.js
-const DRIVER_BACKEND_URL = process.env.DRIVER_BACKEND_URL || "http://localhost:6000";
 
-app.post("/api/notify_driver_app", async (req, res) => {
+
+app.get("/api/analytics/detailed", async (req, res) => {
   try {
-    const { delivery_id, driver_id } = req.body;
+    // 1. Get the 'days' range from query (defaults to 30)
+    const days = parseInt(req.query.days) || 30;
+    
+    const now = new Date();
+    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 
-    if (!delivery_id || !driver_id) {
-      return res.status(400).json({ success: false, error: "Missing IDs" });
-    }
+    // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
+    const deliveries = await ordersCol.find({}).toArray();
+    const driversData = await driversCol.find({}).toArray();
 
-    // 1. Fetch delivery details
-    const delivery = await ordersCol.findOne({ _id: safeObjectId(delivery_id) });
-    if (!delivery) return res.status(404).json({ success: false, error: "Delivery not found" });
-
-    // 2. FORWARD TO PYTHON DRIVER BACKEND
-    // This triggers the socket.io emit inside the Python service
-    const pythonResponse = await axios.post(`${DRIVER_BACKEND_URL}/api/internal/notify_driver`, {
-      driver_id: driver_id,
-      delivery_id: delivery_id
+    const driverNameMap = {};
+    driversData.forEach(dr => {
+      driverNameMap[dr._id.toString()] = dr.name || "Unnamed";
     });
 
-    if (pythonResponse.data.success) {
-      console.log(`🔔 Notified Python Backend for Driver: ${driver_id}`);
-      return res.json({ success: true, message: "Notification sent to driver app" });
-    } else {
-      throw new Error("Python backend failed to notify driver");
+    const stats = {
+      dailyCounts: {},
+      statusCounts: { successful: 0, unsuccessful: 0, pending: 0 },
+      typeCounts: { payable: 0, free: 0 }, // Added for Payable vs Free chart
+      driverPerformance: {}, 
+      totalUsers: 0,
+      totalMoney: 0,
+      birrCounts: { 100: 0, 200: 0, 300: 0 },
+      customerStats: []
+    };
+
+    const senderCounts = {};
+    const receiverCounts = {};
+    const uniqueSenders = new Set();
+
+    deliveries.forEach((d) => {
+      let ts = d.timestamp;
+      if (typeof ts === 'string') ts = new Date(ts.replace(/-/g, "/"));
+      if (!(ts instanceof Date) || isNaN(ts)) return;
+
+      // --- Time Range Filter ---
+      if (ts < sinceDate) return;
+
+      const status = (d.status || "pending").toLowerCase();
+      const price = parseInt(d.price) || 0;
+      const dType = (d.delivery_type || "payable").toLowerCase();
+
+      // 1. Daily Volume
+      const day = ts.toISOString().split("T")[0];
+      stats.dailyCounts[day] = (stats.dailyCounts[day] || 0) + 1;
+      
+      // 2. Status Counts
+      if (stats.statusCounts.hasOwnProperty(status)) stats.statusCounts[status]++;
+
+      // 3. Payable vs Free Logic
+      if (dType === "free") stats.typeCounts.free++;
+      else stats.typeCounts.payable++;
+
+      // 4. Revenue Logic
+      if (status === "successful") {
+        stats.totalMoney += price;
+        if ([100, 200, 300].includes(price)) stats.birrCounts[price]++;
+      }
+
+      // 5. Customer Aggregation
+      if (d.sender_phone) {
+        uniqueSenders.add(d.sender_phone);
+        if (!senderCounts[d.sender_phone]) senderCounts[d.sender_phone] = { sent: 0, location: d.pickup || "Unknown" };
+        senderCounts[d.sender_phone].sent++;
+      }
+      if (d.receiver_phone) {
+        if (!receiverCounts[d.receiver_phone]) receiverCounts[d.receiver_phone] = { received: 0, location: d.dropoff || "Unknown" };
+        receiverCounts[d.receiver_phone].received++;
+      }
+
+      // 6. Driver Performance
+      const driverId = d.assigned_driver_id ? d.assigned_driver_id.toString() : null;
+      if (driverId) {
+        const driverName = driverNameMap[driverId] || "Unknown";
+        stats.driverPerformance[driverName] = (stats.driverPerformance[driverName] || 0) + 1;
+      }
+    });
+
+    // Merge Customers & Sort
+    const allPhones = new Set([...Object.keys(senderCounts), ...Object.keys(receiverCounts)]);
+    stats.customerStats = Array.from(allPhones).map(phone => {
+      const s = senderCounts[phone] || { sent: 0, location: "Unknown" };
+      const r = receiverCounts[phone] || { received: 0, location: "Unknown" };
+      return {
+        phone,
+        location: s.location !== "Unknown" ? s.location : r.location,
+        sent: s.sent,
+        received: r.received,
+        total: s.sent + r.received
+      };
+    }).sort((a, b) => b.total - a.total).slice(0, 15);
+
+    stats.totalUsers = uniqueSenders.size;
+    res.json(stats);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+
+/* ---------------- HELPERS & EXPORT LOGIC ---------------- */
+
+const getFilterDate = (days) => {
+  const now = new Date();
+  return new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
+};
+
+const parseTimestamp = (ts) => {
+  if (!ts) return new Date(0);
+  if (ts instanceof Date) return ts;
+  if (typeof ts === 'string') return new Date(ts.replace(/-/g, "/"));
+  return new Date(ts);
+};
+
+const generatePDF = async (res, title, headers, rows, fileName, summaryData = null) => {
+  const doc = new PDFDocument({ margin: 30, size: 'A4' });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename=${fileName}.pdf`);
+  doc.pipe(res);
+
+  doc.fontSize(16).font('Helvetica-Bold').text(title);
+  doc.moveDown(0.5);
+
+  if (summaryData) {
+    doc.fontSize(11).font('Helvetica-Bold');
+    Object.entries(summaryData).forEach(([label, value]) => {
+      doc.text(`${label}: ${value}`);
+    });
+    doc.moveDown();
+  }
+
+  // Define dynamic column sizes based on number of headers
+  // For 8 columns (Daily Report), we use narrower widths
+  const columnCount = headers.length;
+  const colWidth = columnCount > 6 ? 65 : 90; 
+
+  await doc.table({
+    headers: headers,
+    rows: rows
+  }, { 
+    prepareHeader: () => doc.fontSize(8).font("Helvetica-Bold"),
+    prepareRow: (row, i) => {
+      // Bold the TOTAL row at the bottom
+      const isTotal = row[0] === "TOTAL";
+      doc.fontSize(8).font(isTotal ? "Helvetica-Bold" : "Helvetica");
+    },
+    padding: 3
+  });
+  
+  doc.end();
+};
+
+const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
+  const doc = new PDFDocument({ margin: 40, size: 'A4' });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
+  doc.pipe(res);
+
+  // Section 1: Summary Title
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
+  doc.moveDown();
+
+  // Summary Table
+  await doc.table({
+    headers: ["Driver", "100 Br", "200 Br", "300 Br", "Total", "Price", "Avg/Day"],
+    rows: summaryRows
+  }, {
+    prepareHeader: () => doc.fontSize(9).font("Helvetica-Bold"),
+    prepareRow: (row) => doc.fontSize(8).font(row[0] === "TOTAL" ? "Helvetica-Bold" : "Helvetica")
+  });
+
+  doc.addPage();
+
+  // Section 2: Daily Breakdown per Driver
+  doc.fontSize(16).font('Helvetica-Bold').text("Daily Breakdown per Driver");
+  doc.moveDown();
+
+  for (const item of breakdownData) {
+    doc.fontSize(12).font('Helvetica-Bold').fillColor('#2563eb').text(`Driver: ${item.driverName}`);
+    doc.fillColor('black');
+    doc.moveDown(0.5);
+
+    await doc.table({
+      headers: ["Date", "Deliveries"],
+      rows: item.rows
+    }, {
+      prepareHeader: () => doc.fontSize(9).font("Helvetica-Bold"),
+      prepareRow: () => doc.fontSize(8).font("Helvetica")
+    });
+    doc.moveDown();
+  }
+
+  doc.end();
+};
+const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
+  const PDFDocument = require("pdfkit-table"); 
+  const doc = new PDFDocument({ margin: 40, size: 'A4' });
+  
+  doc.on('error', err => {
+    console.error("PDF stream error:", err);
+  });
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
+  doc.pipe(res);
+
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
+  doc.moveDown();
+
+  // Updated safeTable to accept column widths
+  const safeTable = async (title, headers, rows, widths = []) => {
+    doc.fontSize(14).font('Helvetica-Bold').fillColor('#1f2937').text(title);
+    doc.moveDown(0.5);
+    
+    if (!rows || rows.length === 0) {
+      doc.fontSize(10).font('Helvetica-Oblique').fillColor('gray').text("No data available for this section.");
+      doc.moveDown();
+      return;
     }
 
+    const sanitizedRows = rows.map(row => 
+      row.map(cell => (cell === undefined || cell === null ? "-" : String(cell)))
+    );
+
+    const tableConfig = {
+      headers: headers,
+      rows: sanitizedRows,
+    };
+
+    const tableOptions = {
+      prepareHeader: () => doc.fontSize(10).font("Helvetica-Bold"),
+      prepareRow: () => doc.fontSize(9).font("Helvetica"),
+      // If widths are provided, use them; otherwise, let it auto-layout
+      columnSize: widths.length > 0 ? widths : undefined, 
+    };
+
+    try {
+      await doc.table(tableConfig, tableOptions);
+    } catch (err) {
+      console.error(`Error rendering table "${title}":`, err);
+      doc.fontSize(10).fillColor('red').text("[Layout Error: Table too wide or data invalid]");
+    }
+    doc.moveDown();
+  };
+
+  try {
+    // 1. Summary: 2 columns
+    await safeTable("🔹 Overall Summary", ["Metric", "Count"], summary, [300, 100]);
+
+    // 2. Daily: 2 columns
+    await safeTable("📅 Daily Registration Trends", ["Date", "Registrations"], daily, [250, 150]);
+
+    if (doc.y > 500) doc.addPage();
+
+    // 3. Driver Performance: 4 columns (This was crashing)
+    // Total width should be around 500 for A4 with 40 margins
+    await safeTable(
+      "🧑‍✈️ Driver Performance", 
+      ["Driver", "Total", "Successful", "Rate"], 
+      drivers, 
+      [200, 100, 100, 100] 
+    );
+
+    // 4. Location Analysis: 3 columns (This was crashing)
+    await safeTable(
+      "📍 Location Analysis (Top 20)", 
+      ["Location", "Registrations", "Percentage"], 
+      locations.slice(0, 20), 
+      [250, 125, 125]
+    );
+
+    doc.end();
+  } catch (tableError) {
+    console.error("Fatal PDF Logic Error:", tableError);
+    if (!doc.closed) doc.end(); 
+  }
+};
+// 1. MASTER REPORT
+app.get("/api/export/master-report", async (req, res) => {
+  try {
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
+
+    const deliveries = await ordersCol.find({}).toArray();
+    const driversData = await driversCol.find({}).toArray();
+
+    const driverMap = {};
+    driversData.forEach(d => driverMap[d._id.toString()] = d.name || "Unnamed");
+
+    let totalRegistrations = 0;
+    const dailyTrends = {};
+    const serviceTypeCounts = { payable: 0, free: 0, unknown: 0 };
+    const locationCounts = {};
+    const driverSuccess = {};
+
+    deliveries.forEach(d => {
+      const tsDate = parseTimestamp(d.timestamp);
+      if (tsDate >= sinceDate) {
+        totalRegistrations++;
+        const dateStr = tsDate.toISOString().split('T')[0];
+        dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
+
+        const sType = (d.delivery_type || "unknown").toLowerCase();
+        if (serviceTypeCounts.hasOwnProperty(sType)) serviceTypeCounts[sType]++;
+        else serviceTypeCounts.unknown++;
+
+        const loc = d.pickup || "Unknown";
+        locationCounts[loc] = (locationCounts[loc] || 0) + 1;
+
+        const dId = d.assigned_driver_id ? d.assigned_driver_id.toString() : null;
+        if (dId) {
+          if (!driverSuccess[dId]) driverSuccess[dId] = { total: 0, successful: 0 };
+          driverSuccess[dId].total++;
+          if (d.status === "successful") driverSuccess[dId].successful++;
+        }
+      }
+    });
+
+    // Sanitized Row Preparation
+    const summaryRows = [
+      ["Total Registrations", String(totalRegistrations)],
+      ["Total Drivers", String(driversData.length)],
+      ["Unique Locations", String(Object.keys(locationCounts).length)],
+      ["Total Payable", String(serviceTypeCounts.payable)],
+      ["Total Free", String(serviceTypeCounts.free)]
+    ];
+
+    const dailyRows = Object.entries(dailyTrends)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, count]) => [String(date), String(count)]);
+
+    const driverRows = Object.entries(driverSuccess).map(([id, stats]) => {
+      const rate = stats.total > 0 ? ((stats.successful / stats.total) * 100).toFixed(1) + "%" : "0.0%";
+      return [String(driverMap[id] || "Unknown"), String(stats.total), String(stats.successful), rate];
+    });
+
+    const locationRows = Object.entries(locationCounts)
+      .sort((a, b) => b[1] - a[1])
+      .map(([loc, count]) => {
+        const perc = totalRegistrations > 0 ? ((count / totalRegistrations) * 100).toFixed(1) + "%" : "0.0%";
+        return [String(loc), String(count), perc];
+      });
+
+    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
+
   } catch (err) {
-    console.error("❌ App notification failed:", err.message);
-    res.status(500).json({ success: false, error: "Could not reach driver app" });
+    console.error("❌ Master PDF Route Error:", err);
+    if (!res.headersSent) res.status(500).send("Error generating master report");
+  }
+});
+
+app.get("/api/export/daily-report", async (req, res) => {
+  try {
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
+    const orders = await ordersCol.find({}).toArray();
+
+    // 1. Initialize logic matching your Python 'defaultdict'
+    const dailyStats = {};
+    let totalMoneyThisPeriod = 0;
+
+    orders.forEach(o => {
+      const tsDate = parseTimestamp(o.timestamp);
+      if (tsDate >= sinceDate) {
+        const day = tsDate.toISOString().split('T')[0];
+        const status = (o.status || "pending").toLowerCase();
+        const price = parseInt(o.price) || 0;
+
+        if (!dailyStats[day]) {
+          dailyStats[day] = { 
+            successful: 0, unsuccessful: 0, 
+            birr_100: 0, birr_200: 0, birr_300: 0, 
+            total_price: 0 
+          };
+        }
+
+        if (status === "successful") {
+          dailyStats[day].successful += 1;
+          dailyStats[day].total_price += price;
+          totalMoneyThisPeriod += price;
+
+          if (price === 100) dailyStats[day].birr_100 += 1;
+          else if (price === 200) dailyStats[day].birr_200 += 1;
+          else if (price === 300) dailyStats[day].birr_300 += 1;
+        } else if (status === "unsuccessful") {
+          dailyStats[day].unsuccessful += 1;
+        }
+      }
+    });
+
+    // 2. Sort days and prepare table rows
+    const sortedDays = Object.keys(dailyStats).sort();
+    const rows = sortedDays.map(day => {
+      const s = dailyStats[day];
+      return [
+        day,
+        s.successful.toString(),
+        s.unsuccessful.toString(),
+        s.birr_100.toString(),
+        s.birr_200.toString(),
+        s.birr_300.toString(),
+        (s.successful + s.unsuccessful).toString(),
+        `${s.total_price} Br`
+      ];
+    });
+
+    // 3. Calculate the "TOTAL" row (Python logic: Accurate TOTAL row calculation)
+    const totals = sortedDays.reduce((acc, day) => {
+      const s = dailyStats[day];
+      acc.s += s.successful;
+      acc.u += s.unsuccessful;
+      acc.b1 += s.birr_100;
+      acc.b2 += s.birr_200;
+      acc.b3 += s.birr_300;
+      acc.tp += s.total_price;
+      return acc;
+    }, { s: 0, u: 0, b1: 0, b2: 0, b3: 0, tp: 0 });
+
+    rows.push([
+      "TOTAL",
+      totals.s.toString(),
+      totals.u.toString(),
+      totals.b1.toString(),
+      totals.b2.toString(),
+      totals.b3.toString(),
+      (totals.s + totals.u).toString(),
+      `${totals.tp} Br`
+    ]);
+
+    // 4. Define Summary Section matching Python p.drawString
+    const summaryData = {
+      "Total Money This Period": `${totalMoneyThisPeriod} Br`,
+      "Report Range": `Last ${days} Days`,
+      "Total Successful": totals.s
+    };
+
+    const headers = ["Date", "✔️", "❌", "100 Br", "200 Br", "300 Br", "Total", "Total Price"];
+
+    await generatePDF(
+      res, 
+      "Daily Registrations Report", 
+      headers, 
+      rows, 
+      `Daily_Report_${days}d`, 
+      summaryData
+    );
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).send("Daily PDF generation failed");
+  }
+});
+
+
+app.get("/api/export/drivers-report", async (req, res) => {
+  try {
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
+    
+    // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
+    const orders = await ordersCol.find({}).toArray();
+    const drivers = await driversCol.find({}).toArray();
+
+    // Map driver IDs to names for quick lookup
+    const driverNameMap = {};
+    drivers.forEach(d => {
+      if (d._id) driverNameMap[d._id.toString()] = d.name || "Unnamed";
+    });
+
+    const driverStats = {}; 
+    const dailyBreakdown = {}; 
+
+    orders.forEach(o => {
+      const tsDate = parseTimestamp(o.timestamp);
+      const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
+
+      // Filter: Within date range AND successful status AND has a driver
+      if (tsDate >= sinceDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+        const price = parseInt(o.price) || 0;
+        const dateStr = tsDate.toISOString().split('T')[0];
+
+        if (!driverStats[driverId]) {
+          driverStats[driverId] = { count: 0, total_price: 0, birr_100: 0, birr_200: 0, birr_300: 0 };
+          dailyBreakdown[driverId] = {};
+        }
+
+        driverStats[driverId].count++;
+        driverStats[driverId].total_price += price;
+        if (price === 100) driverStats[driverId].birr_100++;
+        else if (price === 200) driverStats[driverId].birr_200++;
+        else if (price === 300) driverStats[driverId].birr_300++;
+
+        dailyBreakdown[driverId][dateStr] = (dailyBreakdown[driverId][dateStr] || 0) + 1;
+      }
+    });
+
+    // Prepare Summary Table Rows
+    const summaryRows = Object.keys(driverStats).map(id => {
+      const s = driverStats[id];
+      return [
+        driverNameMap[id] || "Unknown",
+        s.birr_100.toString(),
+        s.birr_200.toString(),
+        s.birr_300.toString(),
+        s.count.toString(),
+        `${s.total_price} Br`,
+        (s.count / days).toFixed(2)
+      ];
+    });
+
+    // Calculate Grand Total for Summary Row
+    if (summaryRows.length > 0) {
+        const grand = Object.values(driverStats).reduce((acc, s) => {
+          acc.b1 += s.birr_100; acc.b2 += s.birr_200; acc.b3 += s.birr_300;
+          acc.cnt += s.count; acc.tp += s.total_price;
+          return acc;
+        }, { b1: 0, b2: 0, b3: 0, cnt: 0, tp: 0 });
+
+        summaryRows.push([
+          "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(), 
+          grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
+        ]);
+    }
+
+    // Prepare Daily Breakdown Sections
+    const breakdownData = Object.keys(dailyBreakdown).map(id => {
+      const dates = Object.entries(dailyBreakdown[id])
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([date, count]) => [date, count.toString()]);
+      
+      return { driverName: driverNameMap[id] || "Unknown", rows: dates };
+    });
+
+    await generateComplexDriverPDF(res, days, summaryRows, breakdownData);
+
+  } catch (err) {
+    console.error("❌ Driver Report Error:", err);
+    res.status(500).send("Driver PDF failed: " + err.message);
+  }
+});
+app.get("/api/export/customers-report", async (req, res) => {
+  try {
+    // 1. Fetch all deliveries
+    const deliveries = await ordersCol.find({}).toArray();
+
+    const senderCounts = {};
+    const receiverCounts = {};
+
+    // 2. Aggregate counts per phone number
+    deliveries.forEach((d) => {
+      const sender = d.sender_phone;
+      const receiver = d.receiver_phone;
+
+      if (sender) {
+        if (!senderCounts[sender]) senderCounts[sender] = { sent: 0, location: d.pickup || "Unknown" };
+        senderCounts[sender].sent += 1;
+        senderCounts[sender].location = d.pickup || "Unknown";
+      }
+      if (receiver) {
+        if (!receiverCounts[receiver]) receiverCounts[receiver] = { received: 0, location: d.dropoff || "Unknown" };
+        receiverCounts[receiver].received += 1;
+        receiverCounts[receiver].location = d.dropoff || "Unknown";
+      }
+    });
+
+    // 3. Merge into a single customer list
+    const allCustomersMap = {};
+
+    // Process Senders
+    Object.keys(senderCounts).forEach((phone) => {
+      const data = senderCounts[phone];
+      allCustomersMap[phone] = {
+        phone,
+        location: data.location,
+        sent: data.sent,
+        received: 0,
+        total: data.sent,
+      };
+    });
+
+    // Process Receivers (Merge or Add)
+    Object.keys(receiverCounts).forEach((phone) => {
+      const data = receiverCounts[phone];
+      if (allCustomersMap[phone]) {
+        allCustomersMap[phone].received = data.received;
+        allCustomersMap[phone].total += data.received;
+      } else {
+        allCustomersMap[phone] = {
+          phone,
+          location: data.location,
+          sent: 0,
+          received: data.received,
+          total: data.received,
+        };
+      }
+    });
+
+    // 4. Sort by total activity
+    const sortedCustomers = Object.values(allCustomersMap).sort((a, b) => b.total - a.total);
+
+    // 5. Prepare Table Data for PDF
+    const headers = ["Phone", "Location", "Sent", "Received", "Total"];
+    const rows = sortedCustomers.map((user) => [
+      user.phone,
+      user.location.toString().substring(0, 30), // Limit string length for PDF layout
+      user.sent.toString(),
+      user.received.toString(),
+      user.total.toString(),
+    ]);
+
+    // 6. Generate PDF
+    await generatePDF(
+      res,
+      "Most Active Users Report",
+      headers,
+      rows,
+      "most_active_users"
+    );
+
+  } catch (err) {
+    console.error("❌ Error generating user PDF:", err);
+    res.status(500).send("Error generating PDF: " + err.message);
+  }
+});
+
+
+// --- DRIVER ROUTES ---
+
+// 1. GET ALL DRIVERS
+app.get("/api/drivers", async (req, res) => {
+  try {
+    // Assuming 'driversCol' is your MongoDB collection variable
+    const drivers = await driversCol.find({}).toArray();
+    res.json(drivers);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch drivers" });
+  }
+});
+
+// 2. ADD NEW DRIVER
+app.post("/api/drivers/add", async (req, res) => {
+  try {
+    const { name, phone, vehicle } = req.body;
+    
+    if (!name || !phone) {
+      return res.status(400).json({ error: "Name and Phone are required" });
+    }
+
+    const newDriver = {
+      name,
+      phone,
+      vehicle: vehicle || "N/A",
+      createdAt: new Date()
+    };
+
+    const result = await driversCol.insertOne(newDriver);
+    res.status(201).json({ message: "Driver added", id: result.insertedId });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to add driver" });
+  }
+});
+
+// 3. EDIT (UPDATE) DRIVER
+app.put("/api/drivers/edit/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, phone, vehicle } = req.body;
+
+    const result = await driversCol.updateOne(
+      { _id: new ObjectId(id) },
+      { 
+        $set: { 
+          name, 
+          phone, 
+          vehicle,
+          updatedAt: new Date() 
+        } 
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ error: "Driver not found" });
+    }
+
+    res.json({ message: "Driver updated successfully" });
+  } catch (err) {
+    res.status(500).json({ error: "Update failed" });
+  }
+});
+
+// 4. DELETE DRIVER
+app.delete("/api/drivers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const result = await driversCol.deleteOne({ _id: new ObjectId(id) });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: "Driver not found" });
+    }
+
+    res.json({ message: "Driver deleted" });
+  } catch (err) {
+    res.status(500).json({ error: "Delete failed" });
   }
 });
 /* ---------------- START ---------------- */
@@ -566,13 +1239,3 @@ app.post("/api/notify_driver_app", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
-
-
-
-
-
-
-
-
-
