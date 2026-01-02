@@ -542,30 +542,14 @@ app.post("/api/send_sms", async (req, res) => {
 
 app.get("/api/analytics/detailed", async (req, res) => {
   try {
-    // 1. Determine the date range
-    const { days, startDate, endDate } = req.query;
-    let sinceDate;
-    let untilDate = new Date(); // Default to now
-
-    if (startDate && endDate) {
-      // Use Custom Range from DatePicker
-      sinceDate = new Date(startDate);
-      untilDate = new Date(endDate);
-      // Ensure we include the entire end day (until 23:59:59)
-      untilDate.setHours(23, 59, 59, 999);
-    } else {
-      // Fallback to presets (7D, 30D, etc.)
-      const dayCount = parseInt(days) || 30;
-      sinceDate = new Date();
-      sinceDate.setDate(sinceDate.getDate() - dayCount);
-    }
-
-    // 2. Fetch data (Optimized: Filter at the Database level)
-    // Using 'createdAt' (Date object) is much faster than parsing 'timestamp' (String)
-    const deliveries = await ordersCol.find({
-      createdAt: { $gte: sinceDate, $lte: untilDate }
-    }).toArray();
+    // 1. Get the 'days' range from query (defaults to 30)
+    const days = parseInt(req.query.days) || 30;
     
+    const now = new Date();
+    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
+
+    // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
+    const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
 
     const driverNameMap = {};
@@ -576,7 +560,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const stats = {
       dailyCounts: {},
       statusCounts: { successful: 0, unsuccessful: 0, pending: 0 },
-      typeCounts: { payable: 0, free: 0 },
+      typeCounts: { payable: 0, free: 0 }, // Added for Payable vs Free chart
       driverPerformance: {}, 
       totalUsers: 0,
       totalMoney: 0,
@@ -589,9 +573,12 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const uniqueSenders = new Set();
 
     deliveries.forEach((d) => {
-      // Use the raw Date object stored in createdAt
-      const ts = d.createdAt instanceof Date ? d.createdAt : new Date(d.createdAt);
-      if (isNaN(ts)) return;
+      let ts = d.timestamp;
+      if (typeof ts === 'string') ts = new Date(ts.replace(/-/g, "/"));
+      if (!(ts instanceof Date) || isNaN(ts)) return;
+
+      // --- Time Range Filter ---
+      if (ts < sinceDate) return;
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -617,15 +604,11 @@ app.get("/api/analytics/detailed", async (req, res) => {
       // 5. Customer Aggregation
       if (d.sender_phone) {
         uniqueSenders.add(d.sender_phone);
-        if (!senderCounts[d.sender_phone]) {
-          senderCounts[d.sender_phone] = { sent: 0, location: d.pickup || "Unknown" };
-        }
+        if (!senderCounts[d.sender_phone]) senderCounts[d.sender_phone] = { sent: 0, location: d.pickup || "Unknown" };
         senderCounts[d.sender_phone].sent++;
       }
       if (d.receiver_phone) {
-        if (!receiverCounts[d.receiver_phone]) {
-          receiverCounts[d.receiver_phone] = { received: 0, location: d.dropoff || "Unknown" };
-        }
+        if (!receiverCounts[d.receiver_phone]) receiverCounts[d.receiver_phone] = { received: 0, location: d.dropoff || "Unknown" };
         receiverCounts[d.receiver_phone].received++;
       }
 
@@ -653,9 +636,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
     stats.totalUsers = uniqueSenders.size;
     res.json(stats);
-
   } catch (err) {
-    console.error("Analytics Error:", err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -1274,6 +1255,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
