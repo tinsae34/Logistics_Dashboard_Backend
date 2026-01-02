@@ -400,24 +400,14 @@ app.delete("/api/delete_order/:id", async (req, res) => {
 app.post("/api/create_delivery", async (req, res) => {
   try {
     const {
-      username,
-      source,
-      pickup,
-      dropoff,
-      sender_phone,
-      receiver_phone,
-      full_address,
-      quantity,
-      item_description,
-      payment_from_sender_or_receiver,
-      delivery_type,
-      price
+      username, source, pickup, dropoff, sender_phone, receiver_phone,
+      full_address, quantity, item_description, payment_from_sender_or_receiver,
+      delivery_type, price
     } = req.body;
 
-    // Format timestamp as "YYYY-MM-DD HH:MM:SS"
+    // Fixed Addis Ababa Timestamp Logic
+    const timestamp = getAddisTimestamp();
     const now = new Date();
-    const timestamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ` +
-                      `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
 
     const newOrder = {
       username,
@@ -433,16 +423,15 @@ app.post("/api/create_delivery", async (req, res) => {
       payment_from_sender_or_receiver,
       delivery_type,
       price: price !== undefined && price !== null ? Number(price) : null,
-      timestamp, // formatted timestamp
+      timestamp,       // Format: "2026-01-02 11:55:10"
+      createdAt: now,  // Native Date for database sorting
       status: "pending",
     };
 
     const result = await ordersCol.insertOne(newOrder);
     newOrder._id = result.insertedId;
 
-    // Emit to Socket.IO
     io.emit("order_created", { ...newOrder, _id: newOrder._id.toString() });
-
     res.json({ success: true, order: newOrder });
   } catch (err) {
     console.error("create_delivery failed:", err);
@@ -1239,3 +1228,4 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
