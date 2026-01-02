@@ -400,14 +400,39 @@ app.delete("/api/delete_order/:id", async (req, res) => {
 app.post("/api/create_delivery", async (req, res) => {
   try {
     const {
-      username, source, pickup, dropoff, sender_phone, receiver_phone,
-      full_address, quantity, item_description, payment_from_sender_or_receiver,
-      delivery_type, price
+      username,
+      source,
+      pickup,
+      dropoff,
+      sender_phone,
+      receiver_phone,
+      full_address,
+      quantity,
+      item_description,
+      payment_from_sender_or_receiver,
+      delivery_type,
+      price
     } = req.body;
 
-    // Fixed Addis Ababa Timestamp Logic
-    const timestamp = getAddisTimestamp();
+    // ✅ FIX: Generate current time specifically for Addis Ababa
     const now = new Date();
+    const formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Africa/Addis_Ababa",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+
+    // Extract parts to build the YYYY-MM-DD HH:MM:SS format
+    const parts = formatter.formatToParts(now);
+    const dateMap = {};
+    parts.forEach(({ type, value }) => { dateMap[type] = value; });
+
+    const timestamp = `${dateMap.year}-${dateMap.month}-${dateMap.day} ${dateMap.hour}:${dateMap.minute}:${dateMap.second}`;
 
     const newOrder = {
       username,
@@ -423,15 +448,17 @@ app.post("/api/create_delivery", async (req, res) => {
       payment_from_sender_or_receiver,
       delivery_type,
       price: price !== undefined && price !== null ? Number(price) : null,
-      timestamp,       // Format: "2026-01-02 11:55:10"
-      createdAt: now,  // Native Date for database sorting
+      timestamp,       // Corrected Addis Ababa string
+      createdAt: now,  // Store raw Date object for better DB sorting/filtering
       status: "pending",
     };
 
     const result = await ordersCol.insertOne(newOrder);
     newOrder._id = result.insertedId;
 
+    // Emit to Socket.IO
     io.emit("order_created", { ...newOrder, _id: newOrder._id.toString() });
+
     res.json({ success: true, order: newOrder });
   } catch (err) {
     console.error("create_delivery failed:", err);
@@ -1228,4 +1255,5 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
