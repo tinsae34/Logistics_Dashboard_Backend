@@ -424,7 +424,7 @@ app.post("/api/create_delivery", async (req, res) => {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-      hour12: false,
+      hour12: true,
     });
 
     // Extract parts to build the YYYY-MM-DD HH:MM:SS format
@@ -1255,6 +1255,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
