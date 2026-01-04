@@ -414,8 +414,7 @@ app.post("/api/create_delivery", async (req, res) => {
       price
     } = req.body;
 
-    // ✅ FIX: Generate current time specifically for Addis Ababa
-    // ✅ FIX: Generate current time specifically for Addis Ababa (24-hour format)
+    // 1. Generate current time for Addis Ababa
     const now = new Date();
     const formatter = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Africa/Addis_Ababa",
@@ -427,13 +426,19 @@ app.post("/api/create_delivery", async (req, res) => {
       second: "2-digit",
       hour12: false,
     });
-    
+
     const parts = formatter.formatToParts(now);
-    const dateMap = {};
-    parts.forEach(({ type, value }) => { dateMap[type] = value; });
-    
-    
-    const timestamp = `${dateMap.year}-${dateMap.month}-${dateMap.day} ${dateMap.hour}:${dateMap.minute}:${dateMap.second}`;
+    const d = {};
+    parts.forEach(({ type, value }) => { d[type] = value; });
+
+    // 2. Create the exact string format: 2026-01-05 08:48:36
+    const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`;
+
+    // 3. ✅ FIX: Force createdAt to be a Date object that matches local time
+    // Constructing a new Date using the local parts ensures the DB object
+    // aligns with your timestamp string for sorting and analytics.
+    const localDateStr = `${d.year}-${d.month}-${d.day}T${d.hour}:${d.minute}:${d.second}.000Z`;
+    const createdAtLocal = new Date(localDateStr);
 
     const newOrder = {
       username,
@@ -449,15 +454,15 @@ app.post("/api/create_delivery", async (req, res) => {
       payment_from_sender_or_receiver,
       delivery_type,
       price: price !== undefined && price !== null ? Number(price) : null,
-      timestamp,       // Corrected Addis Ababa string
-      createdAt: now,  // Store raw Date object for better DB sorting/filtering
+      timestamp,           
+      createdAt: createdAtLocal, 
       status: "pending",
     };
 
     const result = await ordersCol.insertOne(newOrder);
     newOrder._id = result.insertedId;
 
-    // Emit to Socket.IO
+    
     io.emit("order_created", { ...newOrder, _id: newOrder._id.toString() });
 
     res.json({ success: true, order: newOrder });
@@ -466,7 +471,6 @@ app.post("/api/create_delivery", async (req, res) => {
     res.status(500).json({ error: "Server error" });
   }
 });
-
 
 async function sendSms(phoneNumber, message) {
   try {
@@ -1256,6 +1260,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
