@@ -415,6 +415,7 @@ app.post("/api/create_delivery", async (req, res) => {
     } = req.body;
 
     // ✅ FIX: Generate current time specifically for Addis Ababa
+    // ✅ FIX: Generate current time specifically for Addis Ababa (24-hour format)
     const now = new Date();
     const formatter = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Africa/Addis_Ababa",
@@ -424,14 +425,14 @@ app.post("/api/create_delivery", async (req, res) => {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-      hour12: true,
+      hour12: false, 
     });
-
-    // Extract parts to build the YYYY-MM-DD HH:MM:SS format
+    
     const parts = formatter.formatToParts(now);
     const dateMap = {};
     parts.forEach(({ type, value }) => { dateMap[type] = value; });
-
+    
+    
     const timestamp = `${dateMap.year}-${dateMap.month}-${dateMap.day} ${dateMap.hour}:${dateMap.minute}:${dateMap.second}`;
 
     const newOrder = {
@@ -1255,6 +1256,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
