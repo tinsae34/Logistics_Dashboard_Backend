@@ -1174,9 +1174,48 @@ app.get("/api/export/customers-report", async (req, res) => {
 });
 
 
-// --- DRIVER ROUTES ---
+app.post("/api/notify_driver_app", async (req, res) => {
+  try {
+    const { delivery_id, driver_id } = req.body;
 
-// 1. GET ALL DRIVERS
+    if (!delivery_id || !driver_id) {
+      return res.status(400).json({ success: false, message: "Missing ID info" });
+    }
+
+    // --- 🔍 THE DUAL-CHECK LOGIC ---
+    let order;
+    
+    // 1. Try finding as a STRING (common in Railway/Node setups)
+    order = await ordersCol.findOne({ _id: delivery_id });
+
+    // 2. If not found, try finding as an OBJECTID (native MongoDB format)
+    if (!order) {
+      try {
+          order = await ordersCol.findOne({ _id: new ObjectId(delivery_id) });
+      } catch (err) {
+          // If delivery_id isn't a valid 24-char hex string, ObjectId() throws error
+          console.log("Invalid ObjectId format, skipping check.");
+      }
+    }
+
+    if (!order) {
+      console.log(`❌ Order ${delivery_id} NOT FOUND in any format.`);
+      return res.status(404).json({ success: false, message: "Order not found in Database" });
+    }
+
+    console.log(`✅ Order Found! Forwarding to Python...`);
+
+    // 3. Forward to Python
+    const PYTHON_URL = "https://driverappserver-production.up.railway.app/";
+    const response = await axios.post(PYTHON_URL, { delivery_id, driver_id });
+
+    return res.json(response.data);
+
+  } catch (error) {
+    console.error("❌ Node Proxy Error:", error.message);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
 app.get("/api/drivers", async (req, res) => {
   try {
     // Assuming 'driversCol' is your MongoDB collection variable
@@ -1260,6 +1299,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
