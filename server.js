@@ -76,7 +76,7 @@ async function initDb() {
 io.on("connection", async (socket) => {
   console.log("🟢 Client connected:", socket.id);
 
-  // Initial orders
+  /*
   const orders = await ordersCol
     .find({})
     .sort({ timestamp: -1 })
@@ -86,8 +86,8 @@ io.on("connection", async (socket) => {
   socket.emit(
     "init_orders",
     orders.map((o) => ({ ...o, _id: o._id.toString() }))
-  );
-    // 🔥 RECEIVE NEW ORDER FROM BOT AND BROADCAST
+  );*/
+    
   socket.on("new_order", async (order) => {
     try {
       const _id = safeObjectId(order._id);
@@ -1299,6 +1299,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
