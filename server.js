@@ -198,9 +198,11 @@ io.on("connection", async (socket) => {
         { returnDocument: "after" }
       );
 
+      const doc = result.value || result; 
+
       const updatedOrder = {
-        ...result.value,
-        _id: result.value._id.toString(),
+        ...doc,
+        _id: doc._id.toString(),
       };
 
       // 🔥 Broadcast to ALL dashboards
@@ -1299,6 +1301,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
