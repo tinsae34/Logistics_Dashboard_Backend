@@ -204,7 +204,48 @@ io.on("connection", async (socket) => {
         ...doc,
         _id: doc._id.toString(),
       };
+      socket.on("update_order_status", async ({ order_id, status, driver_id }, ack) => {
+    try {
+      const _id = safeObjectId(order_id);
+      if (!_id) return ack?.({ success: false, error: "Invalid ID" });
 
+      const updateData = { status };
+
+      // Set timestamps based on status
+      const now = new Date().toISOString();
+      if (status === "delivered") updateData.completed_at = now;
+      if (status === "accepted") updateData.accepted_at = now;
+      if (driver_id) updateData.assigned_driver_id = safeObjectId(driver_id);
+
+      const result = await ordersCol.findOneAndUpdate(
+        { _id },
+        { $set: updateData },
+        { returnDocument: "after" }
+      );
+
+      const doc = result.value || result;
+      if (!doc) return ack?.({ success: false, error: "Order not found" });
+
+      const sanitizedOrder = { ...doc, _id: doc._id.toString() };
+
+      // 1. Update the full order object for general UI
+      io.emit("order_updated", sanitizedOrder);
+
+      // 2. Trigger the "Pulse" and specific status logic in React
+      io.emit("order_status_updated", {
+        order_id: sanitizedOrder._id,
+        status: sanitizedOrder.status,
+        completed_at: sanitizedOrder.completed_at,
+        accepted_at: sanitizedOrder.accepted_at,
+        assigned_driver_id: sanitizedOrder.assigned_driver_id
+      });
+
+      ack?.({ success: true });
+    } catch (err) {
+      console.error("❌ update_order_status failed:", err);
+      ack?.({ success: false, error: "Server error" });
+    }
+  });
       // 🔥 Broadcast to ALL dashboards
       io.emit("order_updated", updatedOrder);
 
@@ -306,34 +347,29 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
     if (!_id) return res.status(404).json({ error: "Order not found" });
 
     const { status, reason } = req.body;
-    const allowed = ["successful", "unsuccessful", "pending"];
+    
+    const update = { 
+      status,
+      // If setting to successful, mimic the 'completed_at' timestamp
+      ...(status === "successful" ? { completed_at: new Date().toISOString() } : {})
+    };
+    
+    if (status === "unsuccessful" && reason) update.unsuccess_reason = reason;
 
-    if (!allowed.includes(status))
-      return res.status(400).json({ error: "Invalid status" });
-
-    const update = { status };
-    if (status === "unsuccessful" && reason)
-      update.unsuccess_reason = reason;
-
-    // FIX: Remove '.value'. The document is returned directly in newer drivers.
     const result = await ordersCol.findOneAndUpdate(
       { _id },
       { $set: update },
       { returnDocument: "after" }
     );
 
-    // If result is null, the document wasn't found
-    if (!result) {
-      return res.status(404).json({ error: "Order not found" });
-    }
+    const order = result.value || result;
+    const sanitizedOrder = { ...order, _id: order._id.toString() };
 
-    const order = {
-      ...result,
-      _id: result._id.toString(),
-    };
+    // 🔥 Use both emits for backward and forward compatibility
+    io.emit("order_updated", sanitizedOrder); 
+    emitStatusUpdate(sanitizedOrder); 
 
-    io.emit("order_updated", order);
-    res.json(order);
+    res.json(sanitizedOrder);
   } catch (err) {
     console.error("update_delivery_status failed:", err);
     res.status(500).json({ error: "Server error" });
@@ -1330,6 +1366,16 @@ app.post("/api/approve_delivery/:id", async (req, res) => {
   }
 });
 
+// Add this helper near your other helpers
+const emitStatusUpdate = (order) => {
+  io.emit("order_status_updated", {
+    order_id: order._id.toString(),
+    status: order.status,
+    completed_at: order.completed_at || null,
+    accepted_at: order.accepted_at || null,
+    assigned_driver_id: order.assigned_driver_id ? order.assigned_driver_id.toString() : null
+  });
+};
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
@@ -1337,6 +1383,7 @@ app.post("/api/approve_delivery/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
