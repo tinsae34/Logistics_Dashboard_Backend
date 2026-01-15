@@ -1366,23 +1366,18 @@ app.post("/api/approve_delivery/:id", async (req, res) => {
   }
 });
 
-// Add this helper near your other helpers
-const emitStatusUpdate = (order) => {
-  io.emit("order_status_updated", {
-    order_id: order._id.toString(),
-    status: order.status,
-    completed_at: order.completed_at || null,
-    accepted_at: order.accepted_at || null,
-    assigned_driver_id: order.assigned_driver_id ? order.assigned_driver_id.toString() : null
-  });
-};
-app.post("/api/internal/sync-status", (req, res) => {
+
+app.post("/api/status-sync", (req, res) => {
   const { order_id, status, completed_at } = req.body;
-  
-  // This broadcasts to the React Dashboard connected to Node
-  io.emit("order_status_updated", { order_id, status, completed_at });
-  
-  res.sendStatus(200);
+
+  // This is what pushes the update to your React Dashboard instantly
+  io.emit("order_status_updated", {
+    order_id,
+    status,
+    completed_at
+  });
+
+  res.status(200).send("Synced");
 });
 /* ---------------- START ---------------- */
 (async () => {
@@ -1391,6 +1386,7 @@ app.post("/api/internal/sync-status", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
