@@ -1376,6 +1376,14 @@ const emitStatusUpdate = (order) => {
     assigned_driver_id: order.assigned_driver_id ? order.assigned_driver_id.toString() : null
   });
 };
+app.post("/api/internal/sync-status", (req, res) => {
+  const { order_id, status, completed_at } = req.body;
+  
+  // This broadcasts to the React Dashboard connected to Node
+  io.emit("order_status_updated", { order_id, status, completed_at });
+  
+  res.sendStatus(200);
+});
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
@@ -1383,6 +1391,7 @@ const emitStatusUpdate = (order) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
