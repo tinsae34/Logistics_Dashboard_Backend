@@ -1295,31 +1295,38 @@ app.delete("/api/drivers/:id", async (req, res) => {
   }
 });
 
-
-app.post("/api/internal/order-updated-webhook", async (req, res) => {
+// ✅ NEW: Operator Approval Endpoint
+app.post("/api/approve_delivery/:id", async (req, res) => {
   try {
-    const { order_id } = req.body;
-    const _id = safeObjectId(order_id);
+    const _id = await resolveOrderId(req.params.id);
+    if (!_id) return res.status(404).json({ error: "Order not found" });
 
-    // Fetch the fresh order from the DB
-    const updatedOrder = await ordersCol.findOne({ _id });
+    // Move from 'delivered' (or any status) to 'successful'
+    const result = await ordersCol.findOneAndUpdate(
+      { _id },
+      { 
+        $set: { 
+          status: "successful",
+          approved_at: new Date() // Track when operator clicked approve
+        } 
+      },
+      { returnDocument: "after" }
+    );
 
-    if (updatedOrder) {
-      const formattedOrder = {
-        ...updatedOrder,
-        _id: updatedOrder._id.toString(),
-      };
+    if (!result) return res.status(404).json({ error: "Order not found" });
 
+    const updatedOrder = {
+      ...result,
+      _id: result._id.toString(),
+    };
 
-      io.emit("order_updated", formattedOrder);
-      
-      console.log(`🚀 Webhook: Broadcasted update for order ${order_id}`);
-      return res.json({ success: true });
-    }
-    res.status(404).json({ error: "Order not found" });
+    // 🔥 Notify Dashboards to move the row to the 'Successful' tab
+    io.emit("order_updated", updatedOrder);
+
+    res.json({ success: true, order: updatedOrder });
   } catch (err) {
-    console.error("Webhook Error:", err);
-    res.status(500).json({ error: "Internal server error" });
+    console.error("Approval failed:", err);
+    res.status(500).json({ error: "Server error during approval" });
   }
 });
 
@@ -1330,6 +1337,7 @@ app.post("/api/internal/order-updated-webhook", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
