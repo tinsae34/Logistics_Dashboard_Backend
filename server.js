@@ -1294,6 +1294,35 @@ app.delete("/api/drivers/:id", async (req, res) => {
     res.status(500).json({ error: "Delete failed" });
   }
 });
+
+
+app.post("/api/internal/order-updated-webhook", async (req, res) => {
+  try {
+    const { order_id } = req.body;
+    const _id = safeObjectId(order_id);
+
+    // Fetch the fresh order from the DB
+    const updatedOrder = await ordersCol.findOne({ _id });
+
+    if (updatedOrder) {
+      const formattedOrder = {
+        ...updatedOrder,
+        _id: updatedOrder._id.toString(),
+      };
+
+
+      io.emit("order_updated", formattedOrder);
+      
+      console.log(`🚀 Webhook: Broadcasted update for order ${order_id}`);
+      return res.json({ success: true });
+    }
+    res.status(404).json({ error: "Order not found" });
+  } catch (err) {
+    console.error("Webhook Error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
@@ -1301,6 +1330,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
