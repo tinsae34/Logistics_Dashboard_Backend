@@ -9,7 +9,7 @@ const axios = require("axios");
 const app = express();
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
-const serviceAccount = require("./path-to-your-firebase-key.json"); // Download from Firebase Console
+const serviceAccount = require("./firebase-key.json"); // Download from Firebase Console
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
@@ -1422,6 +1422,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
