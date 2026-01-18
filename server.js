@@ -231,14 +231,15 @@ io.on("connection", (socket) => {
       const doc = result.value || result;
       const updatedOrder = { ...doc, _id: doc._id.toString() };
 
-      // 🔥 FIREBASE PUSH: Send to driver if token exists in DB
-      if (driver.fcm_token) {
-        sendPushNotification(
-          driver.fcm_token,
-          "New Delivery Assigned! 📦",
-          `Pickup at ${order.pickup || 'Location'}`,
-          { order_id: updatedOrder._id }
-        );
+      // 🔥 NOTIFY PYTHON WORKER: 
+      // This tells Python to send the Push Notification and handle the assignment logic
+      if (driver_id) {
+        axios.post("https://driverappserver-production.up.railway.app/api/internal/notify_driver", {
+          driver_id: driver_id, // Passed as string
+          delivery_id: updatedOrder._id
+        })
+        .then(() => console.log(`🚀 Python notified for Driver: ${driver_id}`))
+        .catch(err => console.error("❌ Failed to notify Python worker:", err.message));
       }
 
       // Existing broadcasts
@@ -1447,6 +1448,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
