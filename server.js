@@ -116,50 +116,60 @@ io.on("connection", async (socket) => {
 
   // 2. Assign Driver logic
   socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
+  try {
+    const orderObjectId = safeObjectId(order_id);
+    const driverObjectId = safeObjectId(driver_id);
+
+    if (!orderObjectId || !driverObjectId) return ack?.({ success: false, error: "Invalid IDs" });
+
+    // 1. Find the order and driver
+    const [order, driver] = await Promise.all([
+      ordersCol.findOne({ _id: orderObjectId }),
+      driversCol.findOne({ _id: driverObjectId }),
+    ]);
+
+    if (!order || !driver) return ack?.({ success: false, error: "Not found" });
+
+    // 2. Update the order status in MongoDB
+    const result = await ordersCol.findOneAndUpdate(
+      { _id: orderObjectId },
+      { $set: {
+          assigned_driver_id: driverObjectId,
+          assigned_driver_name: driver.name,
+          status: "assigned",
+          assigned_at: new Date()
+      }},
+      { returnDocument: "after" }
+    );
+
+    const doc = result.value || result;
+    const updatedOrder = { ...doc, _id: doc._id.toString() };
+
+    // 3. 🔥 Real-time Broadcasts
+    io.emit("order_updated", updatedOrder); // Notify Admin Dashboards
+    io.to(driver_id).emit("new_delivery", updatedOrder); // Notify driver via Socket (if app is open)
+
+    // 4. 📲 Notify driver via Push Notification (Calling your Python Server)
+    // We send a request to Python because Python handles the Driver Push Tokens
     try {
-      const orderObjectId = safeObjectId(order_id);
-      const driverObjectId = safeObjectId(driver_id);
-
-      if (!orderObjectId || !driverObjectId) return ack?.({ success: false, error: "Invalid IDs" });
-
-      const [order, driver] = await Promise.all([
-        ordersCol.findOne({ _id: orderObjectId }),
-        driversCol.findOne({ _id: driverObjectId }),
-      ]);
-
-      if (!order || !driver) return ack?.({ success: false, error: "Not found" });
-
-      const result = await ordersCol.findOneAndUpdate(
-        { _id: orderObjectId },
-        { $set: {
-            assigned_driver_id: driverObjectId,
-            assigned_driver_name: driver.name,
-            status: "assigned",
-            assigned_at: new Date()
-        }},
-        { returnDocument: "after" }
-      );
-
-      const doc = result.value || result;
-      const updatedOrder = { ...doc, _id: doc._id.toString() };
-
-      // 🔥 Broadcast to Admin/Dashboards
-      io.emit("order_updated", updatedOrder);
-
-      // 🔔 Notify driver via Socket (Real-time)
-      io.to(driver_id).emit("new_delivery", updatedOrder);
-
-      // 📲 Notify driver via Push Notification (Background)
-      if (driver.push_token) {
-        await sendPushNotification(driver.push_token, updatedOrder);
-      }
-
-      ack?.({ success: true, order: updatedOrder });
-    } catch (err) {
-      console.error("❌ assign_driver error:", err);
-      ack?.({ success: false, error: "Server error" });
+      // Replace with your actual Python Railway/Production URL
+      const PYTHON_API = "https://your-python-app-name.up.railway.app"; 
+      
+      await axios.post(`${PYTHON_API}/api/internal/notify_driver`, {
+        driver_id: driver_id,
+        delivery_id: order_id
+      });
+      console.log(`✅ Push request sent to Python for Driver: ${driver_id}`);
+    } catch (pushErr) {
+      console.error("⚠️ Node-to-Python push request failed:", pushErr.message);
     }
-  });
+
+    ack?.({ success: true, order: updatedOrder });
+  } catch (err) {
+    console.error("❌ assign_driver error:", err);
+    ack?.({ success: false, error: "Server error" });
+  }
+});
 
   // 3. Status Updates (Moved out of assign_driver to prevent memory leaks)
   socket.on("update_order_status", async ({ order_id, status, driver_id }, ack) => {
@@ -1314,6 +1324,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
