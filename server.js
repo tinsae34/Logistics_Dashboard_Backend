@@ -285,7 +285,32 @@ io.on("connection", (socket) => {
 });
 
 /* ---------------- API ---------------- */
+// ✅ NEW: Receive updates from Python Worker
+app.post("/api/status-sync", async (req, res) => {
+  try {
+    const { order_id, status, driver_id } = req.body;
+    const _id = safeObjectId(order_id);
 
+    if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+    const result = await ordersCol.findOneAndUpdate(
+      { _id },
+      { $set: { status, updatedAt: new Date() } },
+      { returnDocument: "after" }
+    );
+
+    const updatedDoc = result.value || result;
+    const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
+
+    // 🔥 This updates the Dashboard UI in real-time
+    io.emit("order_updated", sanitized);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Sync Error:", err);
+    res.status(500).json({ error: "Sync failed" });
+  }
+});
 // Register or Update Driver FCM Token
 app.post("/api/drivers/register-token", async (req, res) => {
   try {
@@ -1422,6 +1447,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
