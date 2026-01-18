@@ -7,6 +7,12 @@ const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
 const app = express();
 const PDFDocument = require("pdfkit-table");
+const admin = require("firebase-admin");
+const serviceAccount = require("./path-to-your-firebase-key.json"); // Download from Firebase Console
+
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount)
+});
 
 app.use(cors());
 app.use(express.json());
@@ -159,51 +165,70 @@ io.on("connection", async (socket) => {
 });
 
   socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
-    try {
-      const orderObjectId = safeObjectId(order_id);
-      const driverObjectId = safeObjectId(driver_id);
-
-      if (!orderObjectId || !driverObjectId) {
-        return ack?.({ success: false, error: "Invalid IDs" });
+      try {
+          const orderObjectId = safeObjectId(order_id);
+          const driverObjectId = safeObjectId(driver_id);
+  
+          if (!orderObjectId || !driverObjectId) {
+              return ack?.({ success: false, error: "Invalid IDs" });
+          }
+  
+          const [order, driver] = await Promise.all([
+              ordersCol.findOne({ _id: orderObjectId }),
+              driversCol.findOne({ _id: driverObjectId }),
+          ]);
+  
+          if (!order || !driver) {
+              return ack?.({ success: false, error: "Order or Driver not found" });
+          }
+  
+          const update = {
+              assigned_driver_id: driverObjectId,
+              assigned_driver_name: driver.name,
+              status: "assigned",
+              assigned_at: new Date(),
+          };
+  
+          const result = await ordersCol.findOneAndUpdate(
+              { _id: orderObjectId },
+              { $set: update },
+              { returnDocument: "after" }
+          );
+  
+          const doc = result.value || result; 
+          const updatedOrder = { ...doc, _id: doc._id.toString() };
+  
+          // 🔥 FIREBASE PUSH NOTIFICATION LOGIC START
+          if (driver.fcm_token) {
+              const message = {
+                  notification: {
+                      title: "New Delivery Assigned! 🚚",
+                      body: `Pickup: ${order.pickup || "New Location"}`,
+                  },
+                  data: {
+                      order_id: updatedOrder._id,
+                      type: "NEW_ORDER"
+                  },
+                  token: driver.fcm_token,
+              };
+  
+              admin.messaging().send(message)
+                  .then((response) => console.log("Successfully sent push:", response))
+                  .catch((error) => console.error("Error sending push:", error));
+          }
+          // 🔥 FIREBASE PUSH NOTIFICATION LOGIC END
+  
+          // Existing Socket Emits
+          io.emit("order_updated", updatedOrder);
+          socket.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
+  
+          ack?.({ success: true, order: updatedOrder });
+  
+      } catch (err) {
+          console.error("❌ assign_driver socket error:", err);
+          ack?.({ success: false, error: "Server error" });
       }
-
-      const [order, driver] = await Promise.all([
-        ordersCol.findOne({ _id: orderObjectId }),
-        driversCol.findOne({ _id: driverObjectId }),
-      ]);
-
-      if (!order) {
-        return ack?.({ success: false, error: "Order not found" });
-      }
-
-      if (!driver) {
-        return ack?.({ success: false, error: "Driver not found" });
-      }
-
-      // 🔒 Optional safety: prevent reassignment
-      // if (order.assigned_driver_id) {
-      //   return ack?.({ success: false, error: "Order already assigned" });
-      // }
-
-      const update = {
-        assigned_driver_id: driverObjectId,
-        assigned_driver_name: driver.name,
-        status: "assigned",
-        assigned_at: new Date(),
-      };
-
-      const result = await ordersCol.findOneAndUpdate(
-        { _id: orderObjectId },
-        { $set: update },
-        { returnDocument: "after" }
-      );
-
-      const doc = result.value || result; 
-
-      const updatedOrder = {
-        ...doc,
-        _id: doc._id.toString(),
-      };
+  });
       socket.on("update_order_status", async ({ order_id, status, driver_id }, ack) => {
     try {
       const _id = safeObjectId(order_id);
@@ -1379,6 +1404,40 @@ app.post("/api/status-sync", (req, res) => {
 
   res.status(200).send("Synced");
 });
+
+// Register or Update Driver FCM Token
+app.post("/api/drivers/register-token", async (req, res) => {
+  try {
+    const { driver_id, fcm_token } = req.body;
+    const _id = safeObjectId(driver_id);
+    
+    if (!_id || !fcm_token) return res.status(400).json({ error: "Missing data" });
+
+    await driversCol.updateOne(
+      { _id },
+      { $set: { fcm_token: fcm_token, last_token_update: new Date() } }
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+const sendPushNotification = async (token, title, body, data = {}) => {
+  if (!token) return;
+  const message = {
+    notification: { title, body },
+    data: data, // You can send the order_id here
+    token: token,
+  };
+
+  try {
+    await admin.messaging().send(message);
+    console.log("🚀 Push notification sent successfully");
+  } catch (error) {
+    console.error("❌ FCM Error:", error);
+  }
+};
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
@@ -1386,6 +1445,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
