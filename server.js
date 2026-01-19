@@ -1,3 +1,4 @@
+
 // server.js
 const express = require("express");
 const http = require("http");
@@ -7,6 +8,12 @@ const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
 const app = express();
 const PDFDocument = require("pdfkit-table");
+const admin = require("firebase-admin");
+const serviceAccount = require("./firebase-key.json"); // Download from Firebase Console
+
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount)
+});
 
 app.use(cors());
 app.use(express.json());
@@ -30,6 +37,22 @@ const AFRO_SENDER_ID = process.env.AFRO_SENDER_ID;
 
 
 /* ---------------- HELPERS ---------------- */
+const sendPushNotification = async (token, title, body, data = {}) => {
+  if (!token) return;
+  const message = {
+    notification: { title, body },
+    data: data, // You can send the order_id here
+    token: token,
+  };
+
+  try {
+    await admin.messaging().send(message);
+    console.log("🚀 Push notification sent successfully");
+  } catch (error) {
+    console.error("❌ FCM Error:", error);
+  }
+};
+
 const safeObjectId = (id) => {
   if (!id) return null;
   return ObjectId.isValid(id) ? new ObjectId(id) : null;
@@ -71,29 +94,31 @@ async function initDb() {
   console.log("✅ MongoDB connected (orders & drivers)");
 }
 
+/* ---------------- HELPERS (Moved outside to be accessible) ---------------- */
+const broadcastUpdate = (order) => {
+  io.emit("order_updated", {
+    ...order,
+    _id: order._id.toString(),
+  });
+};
 
 /* ---------------- SOCKET ---------------- */
 io.on("connection", async (socket) => {
   console.log("🟢 Client connected:", socket.id);
 
-  /*
-  const orders = await ordersCol
-    .find({})
-    .sort({ timestamp: -1 })
-    .limit(500)
-    .toArray();
+  // 1. Join Room for private messaging
+  socket.on("join_driver", (driverId) => {
+    if (!driverId) return;
+    socket.join(driverId);
+    console.log(`🚗 Driver joined room: ${driverId}`);
+  });
 
-  socket.emit(
-    "init_orders",
-    orders.map((o) => ({ ...o, _id: o._id.toString() }))
-  );*/
-    
+  // 2. Handle New Order Broadcast
   socket.on("new_order", async (order) => {
     try {
       const _id = safeObjectId(order._id);
       if (!_id) return;
 
-      // Always fetch fresh data from DB
       const saved = await ordersCol.findOne({ _id });
       if (!saved) return;
 
@@ -106,58 +131,30 @@ io.on("connection", async (socket) => {
     }
   });
 
-  // Generic update
+  // 3. Generic update
   socket.on("update_order", async ({ order_id, updates }, ack) => {
-  try {
-    const _id = safeObjectId(order_id);
-    if (!_id) return ack({ success: false, message: "Invalid ID" });
+    try {
+      const _id = safeObjectId(order_id);
+      if (!_id) return ack?.({ success: false, message: "Invalid ID" });
 
-    const resDoc = await ordersCol.findOneAndUpdate(
-      { _id },
-      { $set: updates },
-      { returnDocument: "after" }
-    );
+      const resDoc = await ordersCol.findOneAndUpdate(
+        { _id },
+        { $set: updates },
+        { returnDocument: "after" }
+      );
 
-    // FIX: Check 'resDoc' directly, not 'res.value'
-    if (!resDoc)
-      return ack({ success: false, message: "Order not found" });
+      const doc = resDoc.value || resDoc;
+      if (!doc) return ack?.({ success: false, message: "Order not found" });
 
-    broadcastUpdate(resDoc);
-    ack({ success: true });
-  } catch (err) {
-    console.error(err);
-    ack({ success: false });
-  }
-});
-  socket.on("join_driver", (driverId) => {
-    if (!driverId) return;
-      socket.join(driverId);
-      console.log(`🚗 Driver joined room: ${driverId}`);
-    });
-  // ✅ SOCKET: Assign driver (SOURCE OF TRUTH)
-  socket.on("notify_driver", async ({ order_id, driver_id }, ack) => {
-  try {
-    const _id = safeObjectId(order_id);
-    if (!_id) return ack({ success: false, error: "Invalid order ID" });
+      broadcastUpdate(doc);
+      ack?.({ success: true });
+    } catch (err) {
+      console.error(err);
+      ack?.({ success: false });
+    }
+  });
 
-    const order = await ordersCol.findOne({ _id });
-    if (!order) return ack({ success: false, error: "Order not found" });
-
-    if (!driver_id) return ack({ success: false, error: "Driver ID missing" });
-
-    // Emit only to the driver room
-    io.to(driver_id).emit("driver_new_order", {
-      ...order,
-      _id: order._id.toString(),
-    });
-
-    ack({ success: true });
-  } catch (err) {
-    console.error("notify_driver failed:", err);
-    ack({ success: false, error: err.message });
-  }
-});
-
+  // 4. Assign Driver (The Unified Logic)
   socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
     try {
       const orderObjectId = safeObjectId(order_id);
@@ -172,18 +169,9 @@ io.on("connection", async (socket) => {
         driversCol.findOne({ _id: driverObjectId }),
       ]);
 
-      if (!order) {
-        return ack?.({ success: false, error: "Order not found" });
+      if (!order || !driver) {
+        return ack?.({ success: false, error: "Order or Driver not found" });
       }
-
-      if (!driver) {
-        return ack?.({ success: false, error: "Driver not found" });
-      }
-
-      // 🔒 Optional safety: prevent reassignment
-      // if (order.assigned_driver_id) {
-      //   return ack?.({ success: false, error: "Order already assigned" });
-      // }
 
       const update = {
         assigned_driver_id: driverObjectId,
@@ -198,24 +186,52 @@ io.on("connection", async (socket) => {
         { returnDocument: "after" }
       );
 
-      const doc = result.value || result; 
+      const doc = result.value || result;
+      const updatedOrder = { ...doc, _id: doc._id.toString() };
 
-      const updatedOrder = {
-        ...doc,
-        _id: doc._id.toString(),
-      };
-      socket.on("update_order_status", async ({ order_id, status, driver_id }, ack) => {
+      // 🔥 NOTIFY PYTHON WORKER:
+      if (driver_id) {
+        axios.post("https://driverappserver-production.up.railway.app/api/internal/notify_driver", {
+          driver_id: driver_id,
+          delivery_id: updatedOrder._id
+        })
+        .then(() => console.log(`🚀 Python notified for Driver: ${driver_id}`))
+        .catch(err => console.error("❌ Failed to notify Python worker:", err.message));
+
+        // Optional: Send FCM directly if Python worker fails or to be safe
+        if (driver.fcm_token) {
+            sendPushNotification(
+                driver.fcm_token, 
+                "New Order Assigned", 
+                `New delivery from ${updatedOrder.pickup} to ${updatedOrder.dropoff}`,
+                { order_id: updatedOrder._id }
+            );
+        }
+      }
+
+      // Existing broadcasts
+      io.emit("order_updated", updatedOrder);
+      // Notify the specific driver room
+      io.to(driver_id).emit("driver_new_order", updatedOrder);
+      io.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
+
+      ack?.({ success: true, order: updatedOrder });
+    } catch (err) {
+      console.error("❌ assign_driver error:", err);
+      ack?.({ success: false, error: "Server error" });
+    }
+  });
+
+  // 5. Update Order Status
+  socket.on("update_order_status", async ({ order_id, status }, ack) => {
     try {
       const _id = safeObjectId(order_id);
       if (!_id) return ack?.({ success: false, error: "Invalid ID" });
 
       const updateData = { status };
-
-      // Set timestamps based on status
       const now = new Date().toISOString();
       if (status === "delivered") updateData.completed_at = now;
       if (status === "accepted") updateData.accepted_at = now;
-      if (driver_id) updateData.assigned_driver_id = safeObjectId(driver_id);
 
       const result = await ordersCol.findOneAndUpdate(
         { _id },
@@ -224,51 +240,70 @@ io.on("connection", async (socket) => {
       );
 
       const doc = result.value || result;
-      if (!doc) return ack?.({ success: false, error: "Order not found" });
-
-      const sanitizedOrder = { ...doc, _id: doc._id.toString() };
-
-      // 1. Update the full order object for general UI
-      io.emit("order_updated", sanitizedOrder);
-
-      // 2. Trigger the "Pulse" and specific status logic in React
-      io.emit("order_status_updated", {
-        order_id: sanitizedOrder._id,
-        status: sanitizedOrder.status,
-        completed_at: sanitizedOrder.completed_at,
-        accepted_at: sanitizedOrder.accepted_at,
-        assigned_driver_id: sanitizedOrder.assigned_driver_id
-      });
-
-      ack?.({ success: true });
+      if (doc) {
+        const sanitized = { ...doc, _id: doc._id.toString() };
+        io.emit("order_updated", sanitized);
+        ack?.({ success: true });
+      } else {
+        ack?.({ success: false, error: "Order not found" });
+      }
     } catch (err) {
-      console.error("❌ update_order_status failed:", err);
-      ack?.({ success: false, error: "Server error" });
-    }
-  });
-      // 🔥 Broadcast to ALL dashboards
-      io.emit("order_updated", updatedOrder);
-
-      // 🔔 Notify driver room only
-      socket.to(driver_id).emit("driver_assigned", {
-        order_id: updatedOrder._id,
-      });
-
-      ack?.({ success: true, order: updatedOrder });
-
-    } catch (err) {
-      console.error("❌ assign_driver socket error:", err);
-      ack?.({ success: false, error: "Server error" });
+      console.error("❌ update_order_status error:", err);
+      ack?.({ success: false });
     }
   });
 
-
+  // 6. Handle Disconnect
   socket.on("disconnect", () => {
     console.log("🔴 Client disconnected:", socket.id);
   });
 });
-
 /* ---------------- API ---------------- */
+// ✅ NEW: Receive updates from Python Worker
+app.post("/api/status-sync", async (req, res) => {
+  try {
+    const { order_id, status, driver_id } = req.body;
+    const _id = safeObjectId(order_id);
+
+    if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+    const result = await ordersCol.findOneAndUpdate(
+      { _id },
+      { $set: { status, updatedAt: new Date() } },
+      { returnDocument: "after" }
+    );
+
+    const updatedDoc = result.value || result;
+    const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
+
+    // 🔥 This updates the Dashboard UI in real-time
+    io.emit("order_updated", sanitized);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Sync Error:", err);
+    res.status(500).json({ error: "Sync failed" });
+  }
+});
+// Register or Update Driver FCM Token
+app.post("/api/drivers/register-token", async (req, res) => {
+  try {
+    const { driver_id, fcm_token } = req.body;
+    const _id = safeObjectId(driver_id);
+    
+    if (!_id || !fcm_token) return res.status(400).json({ error: "Missing data" });
+
+    await driversCol.updateOne(
+      { _id },
+      { $set: { fcm_token: fcm_token, last_token_update: new Date() } }
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 
 // Drivers
 app.get("/api/drivers", async (_, res) => {
@@ -1386,6 +1421,9 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
+
+
 
 
 
