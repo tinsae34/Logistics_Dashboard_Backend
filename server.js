@@ -71,12 +71,6 @@ const resolveOrderId = async (id) => {
   return exists ? _id : null;
 };
 
-const broadcastUpdate = (order) => {
-  io.emit("order_updated", {
-    ...order,
-    _id: order._id.toString(),
-  });
-};
 
 /* ---------------- DB INIT ---------------- */
 async function initDb() {
@@ -1421,6 +1415,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
