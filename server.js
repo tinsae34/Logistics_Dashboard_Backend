@@ -1417,7 +1417,7 @@ app.post("/api/send_telegram", async (req, res) => {
   try {
     const { 
       order_id, username, pickup, dropoff, 
-      sender_phone, receiver_phone, price, driver_name 
+      sender_phone, receiver_phone, price, driver_name, payment_from 
     } = req.body;
 
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -1427,20 +1427,18 @@ app.post("/api/send_telegram", async (req, res) => {
       return res.status(500).json({ success: false, error: "Telegram credentials missing on server" });
     }
 
-    // Format a professional delivery message
     const message = `
 
 ──────────────────
-   *Order ID:* \`${order_id}\`
-   *Customer:* ${username}
    *Pickup:* ${pickup}
    *Dropoff:* ${dropoff}
    *Sender:* ${sender_phone}
    *Receiver:* ${receiver_phone}
    *Price:* ${price} ETB
    *Assigned Driver:* ${driver_name}
+   *payment_from:*${payment_from}
 ──────────────────
-_Sent from Tolo Delivery Dashboard_
+
     `;
 
     const telegramUrl = `https://api.telegram.org/bot${botToken}/sendMessage`;
@@ -1470,6 +1468,7 @@ _Sent from Tolo Delivery Dashboard_
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
