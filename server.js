@@ -1436,7 +1436,7 @@ app.post("/api/send_telegram", async (req, res) => {
    *Receiver:* ${receiver_phone}
    *Price:* ${price} ETB
    *Assigned Driver:* ${driver_name}
-   *payment_from:*${payment_from_sender_or_receiver}
+   *payment_from:*${payment_from}
 ──────────────────
 
     `;
@@ -1468,6 +1468,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
