@@ -72,6 +72,8 @@ const resolveOrderId = async (id) => {
 };
 
 
+
+
 /* ---------------- DB INIT ---------------- */
 async function initDb() {
   const client = new MongoClient(MONGO_URI);
@@ -1408,6 +1410,59 @@ app.post("/api/status-sync", (req, res) => {
 
   res.status(200).send("Synced");
 });
+
+/* ---------------- TELEGRAM NOTIFICATION ---------------- */
+
+app.post("/api/send_telegram", async (req, res) => {
+  try {
+    const { 
+      order_id, username, pickup, dropoff, 
+      sender_phone, receiver_phone, price, driver_name 
+    } = req.body;
+
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    const chatId = process.env.TELEGRAM_CHAT_ID;
+
+    if (!botToken || !chatId) {
+      return res.status(500).json({ success: false, error: "Telegram credentials missing on server" });
+    }
+
+    // Format a professional delivery message
+    const message = `
+
+──────────────────
+   *Order ID:* \`${order_id}\`
+   *Customer:* ${username}
+   *Pickup:* ${pickup}
+   *Dropoff:* ${dropoff}
+   *Sender:* ${sender_phone}
+   *Receiver:* ${receiver_phone}
+   *Price:* ${price} ETB
+   *Assigned Driver:* ${driver_name}
+──────────────────
+_Sent from Tolo Delivery Dashboard_
+    `;
+
+    const telegramUrl = `https://api.telegram.org/bot${botToken}/sendMessage`;
+
+    await axios.post(telegramUrl, {
+      chat_id: chatId,
+      text: message,
+      parse_mode: "Markdown",
+    });
+
+    console.log(`✈️ Telegram notification sent for Order: ${order_id}`);
+    res.json({ success: true, message: "Telegram message sent!" });
+
+  } catch (err) {
+    console.error("❌ Telegram API Error:", err.response?.data || err.message);
+    res.status(500).json({ 
+      success: false, 
+      error: "Failed to send message to Telegram" 
+    });
+  }
+});
+
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
@@ -1415,6 +1470,7 @@ app.post("/api/status-sync", (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
