@@ -1417,7 +1417,7 @@ app.post("/api/send_telegram", async (req, res) => {
   try {
     const { 
       order_id, pickup, dropoff, 
-      sender_phone, receiver_phone, price, driver_name, payment_from 
+      sender_phone, receiver_phone, price, driver_name, payment_from, item
     } = req.body;
 
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -1437,6 +1437,7 @@ app.post("/api/send_telegram", async (req, res) => {
    *Price:* ${price} ETB
    *Assigned Driver:* ${driver_name}
    *payment_from:*${payment_from}
+   *item*:${item || "N/A"}
 ──────────────────
 
     `;
@@ -1468,6 +1469,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
