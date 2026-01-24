@@ -1416,7 +1416,7 @@ app.post("/api/status-sync", (req, res) => {
 app.post("/api/send_telegram", async (req, res) => {
   try {
     const { 
-      order_id, username, pickup, dropoff, 
+      pickup, dropoff, 
       sender_phone, receiver_phone, price, driver_name, payment_from_sender_or_receiver 
     } = req.body;
 
@@ -1468,6 +1468,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
