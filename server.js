@@ -589,12 +589,13 @@ app.post("/api/send_sms", async (req, res) => {
     const item = delivery.item_description || "N/A";
     const price = delivery.price || "N/A";
     const collectFrom = delivery.payment_from_sender_or_receiver || "N/A";
+    const quantity = delivery.quantity || 1;
 
     const messageDriver = 
-      `🚚 New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\nPayment Collect from: ${collectFrom}`;
+      `🚚 New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\n Quantity: ${quantity}\n Payment Collect from: ${collectFrom}`;
 
     const messageCustomer = 
-      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\nDriver: ${driver.name || "N/A"} - ${driver.phone || "N/A"} (${driver.vehicle_plate || "N/A"})\nTolo Delivery`;
+      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver.name || "N/A"} - ${driver.phone || "N/A"} (${driver.vehicle_plate || "N/A"})\nTolo Delivery`;
 
     await sendSms(driver.phone, messageDriver);
     await sendSms(senderPhone, messageCustomer);
@@ -1470,6 +1471,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
