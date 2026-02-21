@@ -185,23 +185,39 @@ io.on("connection", async (socket) => {
       const doc = result.value || result;
       const updatedOrder = { ...doc, _id: doc._id.toString() };
 
-      // 🔥 NOTIFY PYTHON WORKER:
+      // 🔥 NOTIFY PYTHON WORKER: (With Retry Logic)
       if (driver_id) {
-        axios.post("https://driverappserver-production.up.railway.app/api/internal/notify_driver", {
-          driver_id: driver_id,
-          delivery_id: updatedOrder._id
-        })
-        .then(() => console.log(`🚀 Python notified for Driver: ${driver_id}`))
-        .catch(err => console.error("❌ Failed to notify Python worker:", err.message));
+        const MAX_RETRIES = 3;
+        let attempt = 0;
+        let notified = false;
 
-        // Optional: Send FCM directly if Python worker fails or to be safe
-        if (driver.fcm_token) {
+        while (attempt < MAX_RETRIES && !notified) {
+          try {
+            await axios.post("https://driverappserver-production.up.railway.app/api/internal/notify_driver", {
+              driver_id: driver_id,
+              delivery_id: updatedOrder._id
+            }, { timeout: 3000 }); // 3s timeout per attempt
+
+            console.log(`🚀 Python notified for Driver: ${driver_id}`);
+            notified = true;
+          } catch (err) {
+            attempt++;
+            console.error(`⚠️ Failed to notify Python worker (Attempt ${attempt}/${MAX_RETRIES}):`, err.message);
+            if (attempt < MAX_RETRIES) await new Promise(res => setTimeout(res, 500)); // Wait 500ms
+          }
+        }
+
+        if (!notified) {
+          console.error("❌ gave up notifying Python worker after 3 attempts");
+          // Fallback: Send FCM directly from Node if Python fails
+          if (driver.fcm_token) {
             sendPushNotification(
-                driver.fcm_token, 
-                "New Order Assigned", 
-                `New delivery from ${updatedOrder.pickup} to ${updatedOrder.dropoff}`,
-                { order_id: updatedOrder._id }
+              driver.fcm_token,
+              "New Order Assigned",
+              `New delivery from ${updatedOrder.pickup} to ${updatedOrder.dropoff}`,
+              { order_id: updatedOrder._id }
             );
+          }
         }
       }
 
@@ -286,7 +302,7 @@ app.post("/api/drivers/register-token", async (req, res) => {
   try {
     const { driver_id, fcm_token } = req.body;
     const _id = safeObjectId(driver_id);
-    
+
     if (!_id || !fcm_token) return res.status(400).json({ error: "Missing data" });
 
     await driversCol.updateOne(
@@ -297,6 +313,22 @@ app.post("/api/drivers/register-token", async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ✅ Sync status from Python Backend
+app.post("/api/internal/driver-status-sync", async (req, res) => {
+  try {
+    const { driver_id, is_online } = req.body;
+    console.log(`📡 Status sync: Driver ${driver_id} is now ${is_online ? 'ONLINE' : 'OFFLINE'}`);
+
+    // Emit to all dashboard clients
+    io.emit("driver_status_updated", { driver_id, is_online });
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ Status sync error:", err);
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -338,7 +370,7 @@ app.post("/api/assign_driver/:id", async (req, res) => {
     const update = {
       assigned_driver_id: driverObjectId,
       assigned_driver_name: driver.name,
-     
+
     };
 
     // Perform update safely
@@ -378,13 +410,13 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
     if (!_id) return res.status(404).json({ error: "Order not found" });
 
     const { status, reason } = req.body;
-    
-    const update = { 
+
+    const update = {
       status,
       // If setting to successful, mimic the 'completed_at' timestamp
       ...(status === "successful" ? { completed_at: new Date().toISOString() } : {})
     };
-    
+
     if (status === "unsuccessful" && reason) update.unsuccess_reason = reason;
 
     const result = await ordersCol.findOneAndUpdate(
@@ -397,8 +429,8 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
     const sanitizedOrder = { ...order, _id: order._id.toString() };
 
     // 🔥 Use both emits for backward and forward compatibility
-    io.emit("order_updated", sanitizedOrder); 
-    emitStatusUpdate(sanitizedOrder); 
+    io.emit("order_updated", sanitizedOrder);
+    emitStatusUpdate(sanitizedOrder);
 
     res.json(sanitizedOrder);
   } catch (err) {
@@ -523,15 +555,15 @@ app.post("/api/create_delivery", async (req, res) => {
       payment_from_sender_or_receiver,
       delivery_type,
       price: price !== undefined && price !== null ? Number(price) : null,
-      timestamp,           
-      createdAt: createdAtLocal, 
+      timestamp,
+      createdAt: createdAtLocal,
       status: "pending",
     };
 
     const result = await ordersCol.insertOne(newOrder);
     newOrder._id = result.insertedId;
 
-    
+
     io.emit("order_created", { ...newOrder, _id: newOrder._id.toString() });
 
     res.json({ success: true, order: newOrder });
@@ -591,10 +623,10 @@ app.post("/api/send_sms", async (req, res) => {
     const collectFrom = delivery.payment_from_sender_or_receiver || "N/A";
     const quantity = delivery.quantity || 1;
 
-    const messageDriver = 
+    const messageDriver =
       `🚚 New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\n Quantity: ${quantity}\n Payment Collect from: ${collectFrom}`;
 
-    const messageCustomer = 
+    const messageCustomer =
       `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver.name || "N/A"} - ${driver.phone || "N/A"} (${driver.vehicle_plate || "N/A"})\nTolo Delivery`;
 
     await sendSms(driver.phone, messageDriver);
@@ -619,7 +651,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
   try {
     // 1. Get the 'days' range from query (defaults to 30)
     const days = parseInt(req.query.days) || 30;
-    
+
     const now = new Date();
     const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 
@@ -636,7 +668,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       dailyCounts: {},
       statusCounts: { successful: 0, unsuccessful: 0, pending: 0 },
       typeCounts: { payable: 0, free: 0 }, // Added for Payable vs Free chart
-      driverPerformance: {}, 
+      driverPerformance: {},
       totalUsers: 0,
       totalMoney: 0,
       birrCounts: { 100: 0, 200: 0, 300: 0 },
@@ -662,7 +694,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       // 1. Daily Volume
       const day = ts.toISOString().split("T")[0];
       stats.dailyCounts[day] = (stats.dailyCounts[day] || 0) + 1;
-      
+
       // 2. Status Counts
       if (stats.statusCounts.hasOwnProperty(status)) stats.statusCounts[status]++;
 
@@ -752,12 +784,12 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   // Define dynamic column sizes based on number of headers
   // For 8 columns (Daily Report), we use narrower widths
   const columnCount = headers.length;
-  const colWidth = columnCount > 6 ? 65 : 90; 
+  const colWidth = columnCount > 6 ? 65 : 90;
 
   await doc.table({
     headers: headers,
     rows: rows
-  }, { 
+  }, {
     prepareHeader: () => doc.fontSize(8).font("Helvetica-Bold"),
     prepareRow: (row, i) => {
       // Bold the TOTAL row at the bottom
@@ -766,7 +798,7 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
     },
     padding: 3
   });
-  
+
   doc.end();
 };
 
@@ -813,9 +845,9 @@ const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) =
   doc.end();
 };
 const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
-  const PDFDocument = require("pdfkit-table"); 
+  const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
-  
+
   doc.on('error', err => {
     console.error("PDF stream error:", err);
   });
@@ -831,14 +863,14 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
   const safeTable = async (title, headers, rows, widths = []) => {
     doc.fontSize(14).font('Helvetica-Bold').fillColor('#1f2937').text(title);
     doc.moveDown(0.5);
-    
+
     if (!rows || rows.length === 0) {
       doc.fontSize(10).font('Helvetica-Oblique').fillColor('gray').text("No data available for this section.");
       doc.moveDown();
       return;
     }
 
-    const sanitizedRows = rows.map(row => 
+    const sanitizedRows = rows.map(row =>
       row.map(cell => (cell === undefined || cell === null ? "-" : String(cell)))
     );
 
@@ -851,7 +883,7 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
       prepareHeader: () => doc.fontSize(10).font("Helvetica-Bold"),
       prepareRow: () => doc.fontSize(9).font("Helvetica"),
       // If widths are provided, use them; otherwise, let it auto-layout
-      columnSize: widths.length > 0 ? widths : undefined, 
+      columnSize: widths.length > 0 ? widths : undefined,
     };
 
     try {
@@ -875,24 +907,24 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
     // 3. Driver Performance: 4 columns (This was crashing)
     // Total width should be around 500 for A4 with 40 margins
     await safeTable(
-      "🧑‍✈️ Driver Performance", 
-      ["Driver", "Total", "Successful", "Rate"], 
-      drivers, 
-      [200, 100, 100, 100] 
+      "🧑‍✈️ Driver Performance",
+      ["Driver", "Total", "Successful", "Rate"],
+      drivers,
+      [200, 100, 100, 100]
     );
 
     // 4. Location Analysis: 3 columns (This was crashing)
     await safeTable(
-      "📍 Location Analysis (Top 20)", 
-      ["Location", "Registrations", "Percentage"], 
-      locations.slice(0, 20), 
+      "📍 Location Analysis (Top 20)",
+      ["Location", "Registrations", "Percentage"],
+      locations.slice(0, 20),
       [250, 125, 125]
     );
 
     doc.end();
   } catch (tableError) {
     console.error("Fatal PDF Logic Error:", tableError);
-    if (!doc.closed) doc.end(); 
+    if (!doc.closed) doc.end();
   }
 };
 // 1. MASTER REPORT
@@ -987,10 +1019,10 @@ app.get("/api/export/daily-report", async (req, res) => {
         const price = parseInt(o.price) || 0;
 
         if (!dailyStats[day]) {
-          dailyStats[day] = { 
-            successful: 0, unsuccessful: 0, 
-            birr_100: 0, birr_200: 0, birr_300: 0, 
-            total_price: 0 
+          dailyStats[day] = {
+            successful: 0, unsuccessful: 0,
+            birr_100: 0, birr_200: 0, birr_300: 0,
+            total_price: 0
           };
         }
 
@@ -1057,11 +1089,11 @@ app.get("/api/export/daily-report", async (req, res) => {
     const headers = ["Date", "✔️", "❌", "100 Br", "200 Br", "300 Br", "Total", "Total Price"];
 
     await generatePDF(
-      res, 
-      "Daily Registrations Report", 
-      headers, 
-      rows, 
-      `Daily_Report_${days}d`, 
+      res,
+      "Daily Registrations Report",
+      headers,
+      rows,
+      `Daily_Report_${days}d`,
       summaryData
     );
 
@@ -1076,7 +1108,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
   try {
     const days = parseInt(req.query.days) || 30;
     const sinceDate = getFilterDate(days);
-    
+
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
     const drivers = await driversCol.find({}).toArray();
@@ -1087,8 +1119,8 @@ app.get("/api/export/drivers-report", async (req, res) => {
       if (d._id) driverNameMap[d._id.toString()] = d.name || "Unnamed";
     });
 
-    const driverStats = {}; 
-    const dailyBreakdown = {}; 
+    const driverStats = {};
+    const dailyBreakdown = {};
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
@@ -1130,16 +1162,16 @@ app.get("/api/export/drivers-report", async (req, res) => {
 
     // Calculate Grand Total for Summary Row
     if (summaryRows.length > 0) {
-        const grand = Object.values(driverStats).reduce((acc, s) => {
-          acc.b1 += s.birr_100; acc.b2 += s.birr_200; acc.b3 += s.birr_300;
-          acc.cnt += s.count; acc.tp += s.total_price;
-          return acc;
-        }, { b1: 0, b2: 0, b3: 0, cnt: 0, tp: 0 });
+      const grand = Object.values(driverStats).reduce((acc, s) => {
+        acc.b1 += s.birr_100; acc.b2 += s.birr_200; acc.b3 += s.birr_300;
+        acc.cnt += s.count; acc.tp += s.total_price;
+        return acc;
+      }, { b1: 0, b2: 0, b3: 0, cnt: 0, tp: 0 });
 
-        summaryRows.push([
-          "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(), 
-          grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
-        ]);
+      summaryRows.push([
+        "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(),
+        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
+      ]);
     }
 
     // Prepare Daily Breakdown Sections
@@ -1147,7 +1179,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
       const dates = Object.entries(dailyBreakdown[id])
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([date, count]) => [date, count.toString()]);
-      
+
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
@@ -1254,17 +1286,17 @@ app.post("/api/notify_driver_app", async (req, res) => {
 
     // --- 🔍 THE DUAL-CHECK LOGIC ---
     let order;
-    
+
     // 1. Try finding as a STRING (common in Railway/Node setups)
     order = await ordersCol.findOne({ _id: delivery_id });
 
     // 2. If not found, try finding as an OBJECTID (native MongoDB format)
     if (!order) {
       try {
-          order = await ordersCol.findOne({ _id: new ObjectId(delivery_id) });
+        order = await ordersCol.findOne({ _id: new ObjectId(delivery_id) });
       } catch (err) {
-          // If delivery_id isn't a valid 24-char hex string, ObjectId() throws error
-          console.log("Invalid ObjectId format, skipping check.");
+        // If delivery_id isn't a valid 24-char hex string, ObjectId() throws error
+        console.log("Invalid ObjectId format, skipping check.");
       }
     }
 
@@ -1300,7 +1332,7 @@ app.get("/api/drivers", async (req, res) => {
 app.post("/api/drivers/add", async (req, res) => {
   try {
     const { name, phone, vehicle } = req.body;
-    
+
     if (!name || !phone) {
       return res.status(400).json({ error: "Name and Phone are required" });
     }
@@ -1327,13 +1359,13 @@ app.put("/api/drivers/edit/:id", async (req, res) => {
 
     const result = await driversCol.updateOne(
       { _id: new ObjectId(id) },
-      { 
-        $set: { 
-          name, 
-          phone, 
+      {
+        $set: {
+          name,
+          phone,
           vehicle,
-          updatedAt: new Date() 
-        } 
+          updatedAt: new Date()
+        }
       }
     );
 
@@ -1372,11 +1404,11 @@ app.post("/api/approve_delivery/:id", async (req, res) => {
     // Move from 'delivered' (or any status) to 'successful'
     const result = await ordersCol.findOneAndUpdate(
       { _id },
-      { 
-        $set: { 
+      {
+        $set: {
           status: "successful",
           approved_at: new Date() // Track when operator clicked approve
-        } 
+        }
       },
       { returnDocument: "after" }
     );
@@ -1416,8 +1448,8 @@ app.post("/api/status-sync", (req, res) => {
 
 app.post("/api/send_telegram", async (req, res) => {
   try {
-    const { 
-      order_id, pickup, dropoff, 
+    const {
+      order_id, pickup, dropoff,
       sender_phone, receiver_phone, price, driver_name, payment_from, item, quantity
     } = req.body;
 
@@ -1457,9 +1489,9 @@ app.post("/api/send_telegram", async (req, res) => {
 
   } catch (err) {
     console.error("❌ Telegram API Error:", err.response?.data || err.message);
-    res.status(500).json({ 
-      success: false, 
-      error: "Failed to send message to Telegram" 
+    res.status(500).json({
+      success: false,
+      error: "Failed to send message to Telegram"
     });
   }
 });
