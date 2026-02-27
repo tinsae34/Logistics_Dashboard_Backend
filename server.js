@@ -9,33 +9,17 @@ const axios = require("axios");
 const app = express();
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
-const jwt = require("jsonwebtoken");
-const bcrypt = require("bcryptjs");
-const rateLimit = require("express-rate-limit");
-const helmet = require("helmet");
 const serviceAccount = require("./firebase-key.json"); // Download from Firebase Console
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
 });
 
-app.set("trust proxy", 1); // 🚆 Required for Railway (reverse proxy)
-app.use(helmet()); // 🛡️ Security Headers
-app.use(express.json({ limit: "10kb" })); // 📦 Request Size Limits
-
-// Rate Limiter
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
-  message: { error: "Too many requests, please try again later." },
-});
-app.use("/api/", limiter);
+app.use(cors());
+app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
-
-const JWT_SECRET = process.env.JWT_SECRET || "your-dashboard-secret-key";
-const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY || "your-internal-key";
 
 
 const MONGO_URI = process.env.MONGO_URI;
@@ -43,11 +27,9 @@ const ORDERS_DB = process.env.ORDERS_DB;
 const ORDERS_COL = process.env.ORDERS_COL;
 const DRIVERS_DB = process.env.DRIVERS_DB;
 const DRIVERS_COL = process.env.DRIVERS_COL;
-const AUDIT_COL = "audit_logs";
 const PORT = process.env.PORT || 5001;
 let ordersCol;
 let driversCol;
-let auditCol;
 
 
 const AFRO_TOKEN = process.env.AFRO_TOKEN;
@@ -55,21 +37,6 @@ const AFRO_SENDER_ID = process.env.AFRO_SENDER_ID;
 
 
 /* ---------------- HELPERS ---------------- */
-const logAudit = async (user, action, details = {}, ip = "unknown") => {
-  try {
-    await auditCol.insertOne({
-      username: user?.username || "system",
-      role: user?.role || "system",
-      action,
-      details,
-      ip,
-      timestamp: new Date()
-    });
-  } catch (err) {
-    console.error("❌ Audit Log Error:", err);
-  }
-};
-
 const sendPushNotification = async (token, title, body, data = {}) => {
   if (!token) return;
   const message = {
@@ -89,40 +56,6 @@ const sendPushNotification = async (token, title, body, data = {}) => {
 const safeObjectId = (id) => {
   if (!id) return null;
   return ObjectId.isValid(id) ? new ObjectId(id) : null;
-};
-
-/* ---------------- AUTH MIDDLEWARE ---------------- */
-const verifyToken = (req, res, next) => {
-  const authHeader = req.headers["authorization"];
-  const token = authHeader && authHeader.split(" ")[1];
-
-  if (!token) return res.status(401).json({ error: "Access denied: Token missing" });
-
-  try {
-    const verified = jwt.verify(token, JWT_SECRET);
-    req.user = verified;
-
-    // 🏎️ Driver-level permission isolation
-    if (req.user.role === "driver") {
-      // Drivers should only access specific endpoints
-      const allowedPathPrefixes = ["/api/drivers/register-token", "/api/deliveries"];
-      const isAllowed = allowedPathPrefixes.some(p => req.path.startsWith(p));
-      if (!isAllowed) {
-        return res.status(403).json({ error: "Forbidden: Drivers only access specific data" });
-      }
-    }
-    next();
-  } catch (err) {
-    res.status(401).json({ error: "Invalid token" });
-  }
-};
-
-const internalOnly = (req, res, next) => {
-  const apiKey = req.headers["x-internal-key"];
-  if (!apiKey || apiKey !== INTERNAL_API_KEY) {
-    return res.status(403).json({ error: "Forbidden: Internal use only" });
-  }
-  next();
 };
 const resolveOrderId = async (id) => {
   if (!id) return null;
@@ -153,9 +86,8 @@ async function initDb() {
   // Drivers DB
   const driversDB = client.db(DRIVERS_DB);
   driversCol = driversDB.collection(DRIVERS_COL);
-  auditCol = driversDB.collection(AUDIT_COL); // Audit logs in Drivers DB for convenience
 
-  console.log("✅ MongoDB connected (orders, drivers & audit)");
+  console.log("✅ MongoDB connected (orders & drivers)");
 }
 
 /* ---------------- HELPERS (Moved outside to be accessible) ---------------- */
@@ -174,21 +106,8 @@ const emitStatusUpdate = (order) => {
 };
 
 /* ---------------- SOCKET ---------------- */
-io.use((socket, next) => {
-  const token = socket.handshake.auth.token || socket.handshake.query.token;
-  if (!token) return next(new Error("Authentication error: Token missing"));
-
-  try {
-    const verified = jwt.verify(token, JWT_SECRET);
-    socket.user = verified;
-    next();
-  } catch (err) {
-    next(new Error("Authentication error: Invalid token"));
-  }
-});
-
 io.on("connection", async (socket) => {
-  console.log("🟢 Authenticated Client connected:", socket.id, "User:", socket.user.username);
+  console.log("🟢 Client connected:", socket.id);
 
   // 1. Join Room for private messaging
   socket.on("join_driver", (driverId) => {
@@ -361,28 +280,8 @@ io.on("connection", async (socket) => {
   });
 });
 /* ---------------- API ---------------- */
-// 🔐 Auth: Login
-app.post("/api/auth/login", async (req, res) => {
-  const { username, password, role } = req.body;
-
-  // Simple hardcoded check (matching current frontend logic but on server)
-  // In a real app, you'd fetch from a Users collection
-  let authenticated = false;
-  if (role === "admin" && username === "admin" && password === "admin123") authenticated = true;
-  if (role === "call-center" && username === "call" && password === "call123") authenticated = true;
-
-  if (authenticated) {
-    const token = jwt.sign({ username, role }, JWT_SECRET, { expiresIn: "24h" });
-    await logAudit({ username, role }, "login", { success: true }, req.ip);
-    return res.json({ success: true, token, user: { username, role } });
-  }
-
-  await logAudit({ username, role: role || "unknown" }, "login_attempt", { success: false }, req.ip);
-  res.status(401).json({ success: false, error: "Invalid credentials" });
-});
-
 // ✅ NEW: Receive updates from Python Worker
-app.post("/api/status-sync", internalOnly, async (req, res) => {
+app.post("/api/status-sync", async (req, res) => {
   try {
     const { order_id, status, driver_id } = req.body;
     const _id = safeObjectId(order_id);
@@ -409,7 +308,7 @@ app.post("/api/status-sync", internalOnly, async (req, res) => {
   }
 });
 // Register or Update Driver FCM Token
-app.post("/api/drivers/register-token", verifyToken, async (req, res) => {
+app.post("/api/drivers/register-token", async (req, res) => {
   try {
     const { driver_id, fcm_token } = req.body;
     const _id = safeObjectId(driver_id);
@@ -428,7 +327,7 @@ app.post("/api/drivers/register-token", verifyToken, async (req, res) => {
 });
 
 // ✅ Sync status from Python Backend
-app.post("/api/internal/driver-status-sync", internalOnly, async (req, res) => {
+app.post("/api/internal/driver-status-sync", async (req, res) => {
   try {
     const { driver_id, is_online } = req.body;
     console.log(`📡 Status sync: Driver ${driver_id} is now ${is_online ? 'ONLINE' : 'OFFLINE'}`);
@@ -445,20 +344,20 @@ app.post("/api/internal/driver-status-sync", internalOnly, async (req, res) => {
 
 
 // Drivers
-app.get("/api/drivers", verifyToken, async (_, res) => {
+app.get("/api/drivers", async (_, res) => {
   const drivers = await driversCol.find({}).toArray();
   res.json(drivers);
 });
 
 // Deliveries
-app.get("/api/deliveries", verifyToken, async (_, res) => {
+app.get("/api/deliveries", async (_, res) => {
   const docs = await ordersCol.find({}).sort({ timestamp: -1 }).toArray();
   res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
 });
 
 
 
-app.post("/api/assign_driver/:id", verifyToken, async (req, res) => {
+app.post("/api/assign_driver/:id", async (req, res) => {
   try {
     const orderObjectId = safeObjectId(req.params.id);
     const driverId = req.body.driver_id;
@@ -501,8 +400,6 @@ app.post("/api/assign_driver/:id", verifyToken, async (req, res) => {
     const updatedOrder = await ordersCol.findOne({ _id: orderObjectId });
     updatedOrder._id = updatedOrder._id.toString();
 
-    await logAudit(req.user, "assign_driver", { order_id: updatedOrder._id, driver_id: driverId }, req.ip);
-
     // 🔥 Broadcast to all dashboards
     io.emit("order_updated", updatedOrder);
 
@@ -517,7 +414,7 @@ app.post("/api/assign_driver/:id", verifyToken, async (req, res) => {
 });
 
 // Mark successful / unsuccessful
-app.post("/api/update_delivery_status/:id", verifyToken, async (req, res) => {
+app.post("/api/update_delivery_status/:id", async (req, res) => {
   try {
     const _id = await resolveOrderId(req.params.id);
     if (!_id) return res.status(404).json({ error: "Order not found" });
@@ -541,8 +438,6 @@ app.post("/api/update_delivery_status/:id", verifyToken, async (req, res) => {
     const order = result.value || result;
     const sanitizedOrder = { ...order, _id: order._id.toString() };
 
-    await logAudit(req.user, "update_delivery_status", { order_id: sanitizedOrder._id, status }, req.ip);
-
     // 🔥 Use both emits for backward and forward compatibility
     io.emit("order_updated", sanitizedOrder);
     emitStatusUpdate(sanitizedOrder);
@@ -554,7 +449,7 @@ app.post("/api/update_delivery_status/:id", verifyToken, async (req, res) => {
   }
 });
 // Update single field (price / delivery_type)
-app.post("/api/update_delivery_field/:id", verifyToken, async (req, res) => {
+app.post("/api/update_delivery_field/:id", async (req, res) => {
   try {
     const _id = await resolveOrderId(req.params.id);
     if (!_id) return res.status(404).json({ error: "Order not found" });
@@ -583,8 +478,6 @@ app.post("/api/update_delivery_field/:id", verifyToken, async (req, res) => {
     if (!updated)
       return res.status(404).json({ error: "Order not found after update" });
 
-    await logAudit(req.user, "update_delivery_field", { order_id: _id.toString(), field, value }, req.ip);
-
     const order = {
       ...updated,
       _id: updated._id.toString(),
@@ -602,7 +495,7 @@ app.post("/api/update_delivery_field/:id", verifyToken, async (req, res) => {
 
 
 // Delete
-app.delete("/api/delete_order/:id", verifyToken, async (req, res) => {
+app.delete("/api/delete_order/:id", async (req, res) => {
   const _id = safeObjectId(req.params.id);
   if (!_id) return res.status(400).json({ error: "Invalid ID" });
 
@@ -610,13 +503,12 @@ app.delete("/api/delete_order/:id", verifyToken, async (req, res) => {
   if (!order) return res.status(404).json({ error: "Order not found" });
 
   await ordersCol.deleteOne({ _id });
-  await logAudit(req.user, "delete_order", { order_id: order._id.toString() }, req.ip);
   io.emit("order_deleted", { _id: order._id.toString() });
   res.json({ success: true });
 });
 
 
-app.post("/api/create_delivery", verifyToken, async (req, res) => {
+app.post("/api/create_delivery", async (req, res) => {
   try {
     const {
       username,
@@ -684,8 +576,6 @@ app.post("/api/create_delivery", verifyToken, async (req, res) => {
 
     io.emit("order_created", { ...newOrder, _id: newOrder._id.toString() });
 
-    await logAudit(req.user, "create_delivery", { order_id: newOrder._id.toString() }, req.ip);
-
     res.json({ success: true, order: newOrder });
   } catch (err) {
     console.error("create_delivery failed:", err);
@@ -721,7 +611,7 @@ async function sendSms(phoneNumber, message) {
 }
 
 // API route to notify driver & customer
-app.post("/api/send_sms", verifyToken, async (req, res) => {
+app.post("/api/send_sms", async (req, res) => {
   try {
     const { delivery_id } = req.body;
     if (!delivery_id) return res.status(400).json({ success: false, error: "Missing delivery_id" });
@@ -753,8 +643,6 @@ app.post("/api/send_sms", verifyToken, async (req, res) => {
     await sendSms(senderPhone, messageCustomer);
     await sendSms(receiverPhone, messageCustomer);
 
-    await logAudit(req.user, "send_sms", { delivery_id, driver_id: delivery.assigned_driver_id }, req.ip);
-
     await ordersCol.updateOne(
       { _id: safeObjectId(delivery_id) },
       { $set: { notified: true } }
@@ -769,21 +657,15 @@ app.post("/api/send_sms", verifyToken, async (req, res) => {
 
 
 
-app.get("/api/analytics/detailed", verifyToken, async (req, res) => {
+app.get("/api/analytics/detailed", async (req, res) => {
   try {
-    // Support both ?days=N and ?startDate=ISO&endDate=ISO
-    let sinceDate, untilDate;
-    if (req.query.startDate && req.query.endDate) {
-      sinceDate = new Date(req.query.startDate);
-      untilDate = new Date(req.query.endDate);
-      // Set end of day for endDate
-      untilDate.setHours(23, 59, 59, 999);
-    } else {
-      const days = parseInt(req.query.days) || 30;
-      untilDate = new Date();
-      sinceDate = new Date(untilDate.getTime() - (days * 24 * 60 * 60 * 1000));
-    }
+    // 1. Get the 'days' range from query (defaults to 30)
+    const days = parseInt(req.query.days) || 30;
 
+    const now = new Date();
+    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
+
+    // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
 
@@ -795,7 +677,7 @@ app.get("/api/analytics/detailed", verifyToken, async (req, res) => {
     const stats = {
       dailyCounts: {},
       statusCounts: { successful: 0, unsuccessful: 0, pending: 0 },
-      typeCounts: { payable: 0, free: 0 },
+      typeCounts: { payable: 0, free: 0 }, // Added for Payable vs Free chart
       driverPerformance: {},
       totalUsers: 0,
       totalMoney: 0,
@@ -813,7 +695,7 @@ app.get("/api/analytics/detailed", verifyToken, async (req, res) => {
       if (!(ts instanceof Date) || isNaN(ts)) return;
 
       // --- Time Range Filter ---
-      if (ts < sinceDate || ts > untilDate) return;
+      if (ts < sinceDate) return;
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -885,21 +767,6 @@ const getFilterDate = (days) => {
   return new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 };
 
-// Returns { sinceDate, untilDate, rangeLabel } from query params
-const parseDateRange = (query) => {
-  if (query.startDate && query.endDate) {
-    const sinceDate = new Date(query.startDate);
-    const untilDate = new Date(query.endDate);
-    untilDate.setHours(23, 59, 59, 999);
-    const fmt = (d) => d.toISOString().split('T')[0];
-    return { sinceDate, untilDate, rangeLabel: `${fmt(sinceDate)} to ${fmt(untilDate)}` };
-  }
-  const days = parseInt(query.days) || 30;
-  const untilDate = new Date();
-  const sinceDate = getFilterDate(days);
-  return { sinceDate, untilDate, rangeLabel: `Last ${days} Days` };
-};
-
 const parseTimestamp = (ts) => {
   if (!ts) return new Date(0);
   if (ts instanceof Date) return ts;
@@ -907,23 +774,13 @@ const parseTimestamp = (ts) => {
   return new Date(ts);
 };
 
-const generatePDF = async (res, title, headers, rows, fileName, summaryData = null, rangeLabel = null) => {
+const generatePDF = async (res, title, headers, rows, fileName, summaryData = null) => {
   const doc = new PDFDocument({ margin: 30, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=${fileName}.pdf`);
   doc.pipe(res);
 
-  // Company header
-  doc.fontSize(14).font('Helvetica-Bold').fillColor('#1a1a2e').text('Tech City PLC', { align: 'center' });
-  doc.fontSize(9).font('Helvetica').fillColor('#555555').text('Tolo Delivery Management System', { align: 'center' });
-  if (rangeLabel) {
-    doc.fontSize(9).font('Helvetica').fillColor('#555555').text(`Period: ${rangeLabel}`, { align: 'center' });
-  }
-  doc.moveDown(0.3);
-  doc.moveTo(30, doc.y).lineTo(565, doc.y).stroke('#cccccc');
-  doc.moveDown(0.5);
-
-  doc.fontSize(14).font('Helvetica-Bold').fillColor('black').text(title);
+  doc.fontSize(16).font('Helvetica-Bold').text(title);
   doc.moveDown(0.5);
 
   if (summaryData) {
@@ -934,7 +791,10 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
     doc.moveDown();
   }
 
+  // Define dynamic column sizes based on number of headers
+  // For 8 columns (Daily Report), we use narrower widths
   const columnCount = headers.length;
+  const colWidth = columnCount > 6 ? 65 : 90;
 
   await doc.table({
     headers: headers,
@@ -942,6 +802,7 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   }, {
     prepareHeader: () => doc.fontSize(8).font("Helvetica-Bold"),
     prepareRow: (row, i) => {
+      // Bold the TOTAL row at the bottom
       const isTotal = row[0] === "TOTAL";
       doc.fontSize(8).font(isTotal ? "Helvetica-Bold" : "Helvetica");
     },
@@ -951,22 +812,14 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   doc.end();
 };
 
-const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownData) => {
+const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
   doc.pipe(res);
 
-  // Company header
-  doc.fontSize(14).font('Helvetica-Bold').fillColor('#1a1a2e').text('Tech City PLC', { align: 'center' });
-  doc.fontSize(9).font('Helvetica').fillColor('#555555').text('Tolo Delivery Management System', { align: 'center' });
-  doc.fontSize(9).font('Helvetica').fillColor('#555555').text(`Period: ${rangeLabel}`, { align: 'center' });
-  doc.moveDown(0.3);
-  doc.moveTo(40, doc.y).lineTo(555, doc.y).stroke('#cccccc');
-  doc.moveDown(0.5);
-
   // Section 1: Summary Title
-  doc.fontSize(16).font('Helvetica-Bold').fillColor('black').text(`Successful Deliveries Report (${rangeLabel})`);
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
   doc.moveDown();
 
   // Summary Table
@@ -1001,7 +854,7 @@ const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownD
 
   doc.end();
 };
-const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, drivers, locations) => {
+const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
   const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
@@ -1013,15 +866,7 @@ const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, dr
   res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
   doc.pipe(res);
 
-  // Company header
-  doc.fontSize(14).font('Helvetica-Bold').fillColor('#1a1a2e').text('Tech City PLC', { align: 'center' });
-  doc.fontSize(9).font('Helvetica').fillColor('#555555').text('Tolo Delivery Management System', { align: 'center' });
-  doc.fontSize(9).font('Helvetica').fillColor('#555555').text(`Period: ${rangeLabel}`, { align: 'center' });
-  doc.moveDown(0.3);
-  doc.moveTo(40, doc.y).lineTo(555, doc.y).stroke('#cccccc');
-  doc.moveDown(0.5);
-
-  doc.fontSize(18).font('Helvetica-Bold').fillColor('black').text(`Registration Analytics Report (${rangeLabel})`, { align: 'center' });
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
   doc.moveDown();
 
   // Updated safeTable to accept column widths
@@ -1093,10 +938,10 @@ const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, dr
   }
 };
 // 1. MASTER REPORT
-app.get("/api/export/master-report", verifyToken, async (req, res) => {
+app.get("/api/export/master-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, rangeLabel } = parseDateRange(req.query);
-    await logAudit(req.user, "export_report", { type: "master", rangeLabel }, req.ip);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
@@ -1112,7 +957,7 @@ app.get("/api/export/master-report", verifyToken, async (req, res) => {
 
     deliveries.forEach(d => {
       const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate && tsDate <= untilDate) {
+      if (tsDate >= sinceDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
@@ -1158,7 +1003,7 @@ app.get("/api/export/master-report", verifyToken, async (req, res) => {
         return [String(loc), String(count), perc];
       });
 
-    await generateMasterRegistrationPDF(res, rangeLabel, summaryRows, dailyRows, driverRows, locationRows);
+    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
     console.error("❌ Master PDF Route Error:", err);
@@ -1166,18 +1011,19 @@ app.get("/api/export/master-report", verifyToken, async (req, res) => {
   }
 });
 
-app.get("/api/export/daily-report", verifyToken, async (req, res) => {
+app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, rangeLabel } = parseDateRange(req.query);
-    await logAudit(req.user, "export_report", { type: "daily", rangeLabel }, req.ip);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
     const orders = await ordersCol.find({}).toArray();
 
+    // 1. Initialize logic matching your Python 'defaultdict'
     const dailyStats = {};
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate && tsDate <= untilDate) {
+      if (tsDate >= sinceDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
         const price = parseInt(o.price) || 0;
@@ -1204,6 +1050,7 @@ app.get("/api/export/daily-report", verifyToken, async (req, res) => {
       }
     });
 
+    // 2. Sort days and prepare table rows
     const sortedDays = Object.keys(dailyStats).sort();
     const rows = sortedDays.map(day => {
       const s = dailyStats[day];
@@ -1219,6 +1066,7 @@ app.get("/api/export/daily-report", verifyToken, async (req, res) => {
       ];
     });
 
+    // 3. Calculate the "TOTAL" row (Python logic: Accurate TOTAL row calculation)
     const totals = sortedDays.reduce((acc, day) => {
       const s = dailyStats[day];
       acc.s += s.successful;
@@ -1241,22 +1089,22 @@ app.get("/api/export/daily-report", verifyToken, async (req, res) => {
       `${totals.tp} Br`
     ]);
 
+    // 4. Define Summary Section matching Python p.drawString
     const summaryData = {
       "Total Money This Period": `${totalMoneyThisPeriod} Br`,
-      "Report Range": rangeLabel,
+      "Report Range": `Last ${days} Days`,
       "Total Successful": totals.s
     };
 
-    const headers = ["Date", "✔", "✗", "100 Br", "200 Br", "300 Br", "Total", "Total Price"];
+    const headers = ["Date", "✔️", "❌", "100 Br", "200 Br", "300 Br", "Total", "Total Price"];
 
     await generatePDF(
       res,
       "Daily Registrations Report",
       headers,
       rows,
-      `Daily_Report`,
-      summaryData,
-      rangeLabel
+      `Daily_Report_${days}d`,
+      summaryData
     );
 
   } catch (err) {
@@ -1266,16 +1114,16 @@ app.get("/api/export/daily-report", verifyToken, async (req, res) => {
 });
 
 
-app.get("/api/export/drivers-report", verifyToken, async (req, res) => {
+app.get("/api/export/drivers-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, rangeLabel } = parseDateRange(req.query);
-    // Calculate total days in range for avg/day calc
-    const days = Math.max(1, Math.round((untilDate - sinceDate) / (24 * 60 * 60 * 1000)));
-    await logAudit(req.user, "export_report", { type: "drivers", rangeLabel }, req.ip);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
+    // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
     const drivers = await driversCol.find({}).toArray();
 
+    // Map driver IDs to names for quick lookup
     const driverNameMap = {};
     drivers.forEach(d => {
       if (d._id) driverNameMap[d._id.toString()] = d.name || "Unnamed";
@@ -1288,7 +1136,8 @@ app.get("/api/export/drivers-report", verifyToken, async (req, res) => {
       const tsDate = parseTimestamp(o.timestamp);
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
-      if (tsDate >= sinceDate && tsDate <= untilDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+      // Filter: Within date range AND successful status AND has a driver
+      if (tsDate >= sinceDate && (o.status || "").toLowerCase() === "successful" && driverId) {
         const price = parseInt(o.price) || 0;
         const dateStr = tsDate.toISOString().split('T')[0];
 
@@ -1321,7 +1170,7 @@ app.get("/api/export/drivers-report", verifyToken, async (req, res) => {
       ];
     });
 
-    // Calculate Grand Total
+    // Calculate Grand Total for Summary Row
     if (summaryRows.length > 0) {
       const grand = Object.values(driverStats).reduce((acc, s) => {
         acc.b1 += s.birr_100; acc.b2 += s.birr_200; acc.b3 += s.birr_300;
@@ -1340,30 +1189,27 @@ app.get("/api/export/drivers-report", verifyToken, async (req, res) => {
       const dates = Object.entries(dailyBreakdown[id])
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([date, count]) => [date, count.toString()]);
+
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
-    await generateComplexDriverPDF(res, rangeLabel, summaryRows, breakdownData);
+    await generateComplexDriverPDF(res, days, summaryRows, breakdownData);
 
   } catch (err) {
     console.error("❌ Driver Report Error:", err);
     res.status(500).send("Driver PDF failed: " + err.message);
   }
 });
-app.get("/api/export/customers-report", verifyToken, async (req, res) => {
+app.get("/api/export/customers-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, rangeLabel } = parseDateRange(req.query);
-    await logAudit(req.user, "export_report", { type: "customers", rangeLabel }, req.ip);
+    // 1. Fetch all deliveries
     const deliveries = await ordersCol.find({}).toArray();
 
     const senderCounts = {};
     const receiverCounts = {};
 
+    // 2. Aggregate counts per phone number
     deliveries.forEach((d) => {
-      const tsDate = parseTimestamp(d.timestamp);
-      // Apply date filter
-      if (tsDate < sinceDate || tsDate > untilDate) return;
-
       const sender = d.sender_phone;
       const receiver = d.receiver_phone;
 
@@ -1379,42 +1225,58 @@ app.get("/api/export/customers-report", verifyToken, async (req, res) => {
       }
     });
 
+    // 3. Merge into a single customer list
     const allCustomersMap = {};
 
+    // Process Senders
     Object.keys(senderCounts).forEach((phone) => {
       const data = senderCounts[phone];
-      allCustomersMap[phone] = { phone, location: data.location, sent: data.sent, received: 0, total: data.sent };
+      allCustomersMap[phone] = {
+        phone,
+        location: data.location,
+        sent: data.sent,
+        received: 0,
+        total: data.sent,
+      };
     });
 
+    // Process Receivers (Merge or Add)
     Object.keys(receiverCounts).forEach((phone) => {
       const data = receiverCounts[phone];
       if (allCustomersMap[phone]) {
         allCustomersMap[phone].received = data.received;
         allCustomersMap[phone].total += data.received;
       } else {
-        allCustomersMap[phone] = { phone, location: data.location, sent: 0, received: data.received, total: data.received };
+        allCustomersMap[phone] = {
+          phone,
+          location: data.location,
+          sent: 0,
+          received: data.received,
+          total: data.received,
+        };
       }
     });
 
+    // 4. Sort by total activity
     const sortedCustomers = Object.values(allCustomersMap).sort((a, b) => b.total - a.total);
 
+    // 5. Prepare Table Data for PDF
     const headers = ["Phone", "Location", "Sent", "Received", "Total"];
     const rows = sortedCustomers.map((user) => [
       user.phone,
-      user.location.toString().substring(0, 30),
+      user.location.toString().substring(0, 30), // Limit string length for PDF layout
       user.sent.toString(),
       user.received.toString(),
       user.total.toString(),
     ]);
 
+    // 6. Generate PDF
     await generatePDF(
       res,
-      "Most Active Customers Report",
+      "Most Active Users Report",
       headers,
       rows,
-      "customers_report",
-      null,
-      rangeLabel
+      "most_active_users"
     );
 
   } catch (err) {
@@ -1424,7 +1286,7 @@ app.get("/api/export/customers-report", verifyToken, async (req, res) => {
 });
 
 
-app.post("/api/notify_driver_app", internalOnly, async (req, res) => {
+app.post("/api/notify_driver_app", async (req, res) => {
   try {
     const { delivery_id, driver_id } = req.body;
 
@@ -1466,8 +1328,9 @@ app.post("/api/notify_driver_app", internalOnly, async (req, res) => {
     return res.status(500).json({ success: false, error: error.message });
   }
 });
-app.get("/api/drivers", verifyToken, async (req, res) => {
+app.get("/api/drivers", async (req, res) => {
   try {
+    // Assuming 'driversCol' is your MongoDB collection variable
     const drivers = await driversCol.find({}).toArray();
     res.json(drivers);
   } catch (err) {
@@ -1476,7 +1339,7 @@ app.get("/api/drivers", verifyToken, async (req, res) => {
 });
 
 // 2. ADD NEW DRIVER
-app.post("/api/drivers/add", verifyToken, async (req, res) => {
+app.post("/api/drivers/add", async (req, res) => {
   try {
     const { name, phone, vehicle } = req.body;
 
@@ -1492,7 +1355,6 @@ app.post("/api/drivers/add", verifyToken, async (req, res) => {
     };
 
     const result = await driversCol.insertOne(newDriver);
-    await logAudit(req.user, "add_driver", { name, phone, id: result.insertedId }, req.ip);
     res.status(201).json({ message: "Driver added", id: result.insertedId });
   } catch (err) {
     res.status(500).json({ error: "Failed to add driver" });
@@ -1500,7 +1362,7 @@ app.post("/api/drivers/add", verifyToken, async (req, res) => {
 });
 
 // 3. EDIT (UPDATE) DRIVER
-app.put("/api/drivers/edit/:id", verifyToken, async (req, res) => {
+app.put("/api/drivers/edit/:id", async (req, res) => {
   try {
     const { id } = req.params;
     const { name, phone, vehicle } = req.body;
@@ -1521,7 +1383,6 @@ app.put("/api/drivers/edit/:id", verifyToken, async (req, res) => {
       return res.status(404).json({ error: "Driver not found" });
     }
 
-    await logAudit(req.user, "edit_driver", { id, name }, req.ip);
     res.json({ message: "Driver updated successfully" });
   } catch (err) {
     res.status(500).json({ error: "Update failed" });
@@ -1529,7 +1390,7 @@ app.put("/api/drivers/edit/:id", verifyToken, async (req, res) => {
 });
 
 // 4. DELETE DRIVER
-app.delete("/api/drivers/:id", verifyToken, async (req, res) => {
+app.delete("/api/drivers/:id", async (req, res) => {
   try {
     const { id } = req.params;
     const result = await driversCol.deleteOne({ _id: new ObjectId(id) });
@@ -1538,7 +1399,6 @@ app.delete("/api/drivers/:id", verifyToken, async (req, res) => {
       return res.status(404).json({ error: "Driver not found" });
     }
 
-    await logAudit(req.user, "delete_driver", { id }, req.ip);
     res.json({ message: "Driver deleted" });
   } catch (err) {
     res.status(500).json({ error: "Delete failed" });
@@ -1546,7 +1406,7 @@ app.delete("/api/drivers/:id", verifyToken, async (req, res) => {
 });
 
 // ✅ NEW: Operator Approval Endpoint
-app.post("/api/approve_delivery/:id", verifyToken, async (req, res) => {
+app.post("/api/approve_delivery/:id", async (req, res) => {
   try {
     const _id = await resolveOrderId(req.params.id);
     if (!_id) return res.status(404).json({ error: "Order not found" });
@@ -1570,8 +1430,6 @@ app.post("/api/approve_delivery/:id", verifyToken, async (req, res) => {
       _id: result._id.toString(),
     };
 
-    await logAudit(req.user, "approve_delivery", { order_id: updatedOrder._id }, req.ip);
-
     // 🔥 Notify Dashboards to move the row to the 'Successful' tab
     io.emit("order_updated", updatedOrder);
 
@@ -1583,11 +1441,22 @@ app.post("/api/approve_delivery/:id", verifyToken, async (req, res) => {
 });
 
 
-// 🚀 Consolidate: This redundant endpoint is removed in favor of the protected one at line 353.
+app.post("/api/status-sync", (req, res) => {
+  const { order_id, status, completed_at } = req.body;
+
+  // This is what pushes the update to your React Dashboard instantly
+  io.emit("order_status_updated", {
+    order_id,
+    status,
+    completed_at
+  });
+
+  res.status(200).send("Synced");
+});
 
 /* ---------------- TELEGRAM NOTIFICATION ---------------- */
 
-app.post("/api/send_telegram", verifyToken, async (req, res) => {
+app.post("/api/send_telegram", async (req, res) => {
   try {
     const {
       order_id, pickup, dropoff,
@@ -1600,8 +1469,6 @@ app.post("/api/send_telegram", verifyToken, async (req, res) => {
     if (!botToken || !chatId) {
       return res.status(500).json({ success: false, error: "Telegram credentials missing on server" });
     }
-
-    await logAudit(req.user, "send_telegram", { order_id }, req.ip);
 
     const message = `
 
@@ -1646,7 +1513,6 @@ app.post("/api/send_telegram", verifyToken, async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
 
 
 
