@@ -981,8 +981,7 @@ const generateMasterRegistrationPDF = async (res, dateRangeLabel, summary, daily
 // 1. MASTER REPORT
 app.get("/api/export/master-report", async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 30;
-    const sinceDate = getFilterDate(days);
+    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
 
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
@@ -998,7 +997,7 @@ app.get("/api/export/master-report", async (req, res) => {
 
     deliveries.forEach(d => {
       const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate) {
+      if (tsDate >= sinceDate && tsDate <= toDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
@@ -1054,8 +1053,7 @@ app.get("/api/export/master-report", async (req, res) => {
 
 app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 30;
-    const sinceDate = getFilterDate(days);
+    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
     const orders = await ordersCol.find({}).toArray();
 
     // 1. Initialize logic matching your Python 'defaultdict'
@@ -1064,7 +1062,7 @@ app.get("/api/export/daily-report", async (req, res) => {
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate) {
+      if (tsDate >= sinceDate && tsDate <= toDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
         const price = parseInt(o.price) || 0;
