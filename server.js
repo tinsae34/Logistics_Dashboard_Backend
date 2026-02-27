@@ -7,6 +7,7 @@ const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
 const app = express();
+app.set('trust proxy', 1);
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
 const helmet = require("helmet");
@@ -18,7 +19,7 @@ admin.initializeApp({
 });
 
 app.use(helmet()); // 🛡️ Security Headers
-app.use(cors());
+app.use(cors()); // 🌐 Enable CORS for all routes
 app.use(express.json({ limit: "10kb" })); // 📦 Request Size Limits
 
 // Rate Limiter
@@ -441,7 +442,6 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
 
     // 🔥 Use both emits for backward and forward compatibility
     io.emit("order_updated", sanitizedOrder);
-    emitStatusUpdate(sanitizedOrder);
 
     res.json(sanitizedOrder);
   } catch (err) {
@@ -1159,6 +1159,7 @@ app.get("/api/export/daily-report", async (req, res) => {
 app.get("/api/export/drivers-report", async (req, res) => {
   try {
     const { sinceDate, toDate, label } = getFilterDateRange(req.query);
+    const daysDiff = Math.max(1, Math.round((toDate - sinceDate) / (1000 * 60 * 60 * 24)));
 
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
@@ -1207,7 +1208,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
         s.birr_300.toString(),
         s.count.toString(),
         `${s.total_price} Br`,
-        (s.count / days).toFixed(2)
+        (s.count / daysDiff).toFixed(2)
       ];
     });
 
@@ -1221,7 +1222,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
 
       summaryRows.push([
         "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(),
-        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
+        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / daysDiff).toFixed(2)
       ]);
     }
 
@@ -1560,7 +1561,6 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
 
 
 
