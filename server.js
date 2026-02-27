@@ -19,6 +19,7 @@ admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
 });
 
+app.set("trust proxy", 1); // 🚆 Required for Railway (reverse proxy)
 app.use(helmet()); // 🛡️ Security Headers
 app.use(express.json({ limit: "10kb" })); // 📦 Request Size Limits
 
