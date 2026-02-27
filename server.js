@@ -18,6 +18,7 @@ admin.initializeApp({
 });
 
 app.use(helmet()); // 🛡️ Security Headers
+app.use(cors());
 app.use(express.json({ limit: "10kb" })); // 📦 Request Size Limits
 
 // Rate Limiter
@@ -1559,6 +1560,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
