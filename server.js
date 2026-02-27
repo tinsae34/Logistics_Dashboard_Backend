@@ -9,6 +9,8 @@ const axios = require("axios");
 const app = express();
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
 const serviceAccount = require("./firebase-key.json"); // Download from Firebase Console
 
 admin.initializeApp({
