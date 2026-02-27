@@ -98,13 +98,6 @@ const broadcastUpdate = (order) => {
   });
 };
 
-const emitStatusUpdate = (order) => {
-  io.emit("order_status_updated", {
-    ...order,
-    _id: order._id.toString(),
-  });
-};
-
 /* ---------------- SOCKET ---------------- */
 io.on("connection", async (socket) => {
   console.log("🟢 Client connected:", socket.id);
@@ -230,7 +223,6 @@ io.on("connection", async (socket) => {
 
       // Existing broadcasts
       io.emit("order_updated", updatedOrder);
-      emitStatusUpdate(updatedOrder);
       // Notify the specific driver room
       io.to(driver_id).emit("driver_new_order", updatedOrder);
       io.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
@@ -263,7 +255,6 @@ io.on("connection", async (socket) => {
       if (doc) {
         const sanitized = { ...doc, _id: doc._id.toString() };
         io.emit("order_updated", sanitized);
-        emitStatusUpdate(sanitized);
         ack?.({ success: true });
       } else {
         ack?.({ success: false, error: "Order not found" });
@@ -299,7 +290,6 @@ app.post("/api/status-sync", async (req, res) => {
 
     // 🔥 This updates the Dashboard UI in real-time
     io.emit("order_updated", sanitized);
-    emitStatusUpdate(sanitized);
 
     res.json({ success: true });
   } catch (err) {
