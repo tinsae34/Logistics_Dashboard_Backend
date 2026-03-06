@@ -1487,18 +1487,6 @@ app.post("/api/approve_delivery/:id", async (req, res) => {
 });
 
 
-app.post("/api/status-sync", (req, res) => {
-  const { order_id, status, completed_at } = req.body;
-
-  // This is what pushes the update to your React Dashboard instantly
-  io.emit("order_status_updated", {
-    order_id,
-    status,
-    completed_at
-  });
-
-  res.status(200).send("Synced");
-});
 
 /* ---------------- TELEGRAM NOTIFICATION ---------------- */
 
