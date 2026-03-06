@@ -665,8 +665,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
     if (startDate && endDate) {
       sinceDate = new Date(startDate);
+      sinceDate.setUTCHours(0, 0, 0, 0);
       toDate = new Date(endDate);
-      toDate.setHours(23, 59, 59, 999);
+      toDate.setUTCHours(23, 59, 59, 999);
     } else {
       const d = parseInt(days) || 30;
       const now = new Date();
@@ -1547,6 +1548,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
