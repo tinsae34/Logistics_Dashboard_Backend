@@ -665,8 +665,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
     if (startDate && endDate) {
       sinceDate = new Date(startDate);
+      sinceDate.setUTCHours(0, 0, 0, 0);
       toDate = new Date(endDate);
-      toDate.setHours(23, 59, 59, 999);
+      toDate.setUTCHours(23, 59, 59, 999);
     } else {
       const d = parseInt(days) || 30;
       const now = new Date();
@@ -674,8 +675,12 @@ app.get("/api/analytics/detailed", async (req, res) => {
       toDate = now;
     }
 
-    // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
-    const deliveries = await ordersCol.find({}).toArray();
+    // 2. Fetch data using optimized MongoDB query
+    // We use createdAt because it's a Date object, making filtering faster and more accurate than parsing strings
+    const deliveries = await ordersCol.find({
+      createdAt: { $gte: sinceDate, $lte: toDate }
+    }).toArray();
+
     const driversData = await driversCol.find({}).toArray();
 
     const driverNameMap = {};
@@ -686,7 +691,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const stats = {
       dailyCounts: {},
       statusCounts: { successful: 0, unsuccessful: 0, pending: 0 },
-      typeCounts: { payable: 0, free: 0 }, // Added for Payable vs Free chart
+      typeCounts: { payable: 0, free: 0 },
       driverPerformance: {},
       totalUsers: 0,
       totalMoney: 0,
@@ -699,12 +704,8 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const uniqueSenders = new Set();
 
     deliveries.forEach((d) => {
-      let ts = d.timestamp;
-      if (typeof ts === 'string') ts = new Date(ts.replace(/-/g, "/"));
-      if (!(ts instanceof Date) || isNaN(ts)) return;
-
-      // --- Time Range Filter ---
-      if (ts < sinceDate || ts > toDate) return;
+      // Use createdAt as the primary source of truth for time
+      const ts = d.createdAt || parseTimestamp(d.timestamp);
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -716,13 +717,14 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
       // 2. Status Counts
       if (stats.statusCounts.hasOwnProperty(status)) stats.statusCounts[status]++;
+      else if (status === "delivered") stats.statusCounts.successful++; // Fallback for legacy status
 
       // 3. Payable vs Free Logic
       if (dType === "free") stats.typeCounts.free++;
       else stats.typeCounts.payable++;
 
       // 4. Revenue Logic
-      if (status === "successful") {
+      if (status === "successful" || status === "delivered") {
         stats.totalMoney += price;
         if ([100, 200, 300].includes(price)) stats.birrCounts[price]++;
       }
@@ -773,19 +775,28 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
 const getFilterDateRange = (query) => {
   const { startDate, endDate, days } = query;
+  const now = new Date();
+
   if (startDate && endDate) {
-    const sinceDate = new Date(startDate);
-    const toDate = new Date(endDate);
-    toDate.setHours(23, 59, 59, 999);
+    const s = new Date(startDate);
+    const e = new Date(endDate);
+
+    // Set to start of day (local Addis Ababa context)
+    s.setHours(0, 0, 0, 0);
+    // Set to end of day
+    e.setHours(23, 59, 59, 999);
+
     return {
-      sinceDate,
-      toDate,
-      label: `${sinceDate.toISOString().split('T')[0]} to ${toDate.toISOString().split('T')[0]}`
+      sinceDate: s,
+      toDate: e,
+      label: `${s.toISOString().split('T')[0]} to ${e.toISOString().split('T')[0]}`
     };
   }
+
   const d = parseInt(days) || 30;
-  const now = new Date();
   const sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
+  sinceDate.setHours(0, 0, 0, 0);
+
   return {
     sinceDate,
     toDate: now,
@@ -796,7 +807,13 @@ const getFilterDateRange = (query) => {
 const parseTimestamp = (ts) => {
   if (!ts) return new Date(0);
   if (ts instanceof Date) return ts;
-  if (typeof ts === 'string') return new Date(ts.replace(/-/g, "/"));
+  if (typeof ts === 'string') {
+    // If it's a "YYYY-MM-DD HH:MM:SS" format, it's local time (Addis)
+    if (ts.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)) {
+      return new Date(ts.replace(/-/g, "/"));
+    }
+    return new Date(ts);
+  }
   return new Date(ts);
 };
 
@@ -983,7 +1000,10 @@ app.get("/api/export/master-report", async (req, res) => {
   try {
     const { sinceDate, toDate, label } = getFilterDateRange(req.query);
 
-    const deliveries = await ordersCol.find({}).toArray();
+    const deliveries = await ordersCol.find({
+      createdAt: { $gte: sinceDate, $lte: toDate }
+    }).toArray();
+
     const driversData = await driversCol.find({}).toArray();
 
     const driverMap = {};
@@ -996,25 +1016,23 @@ app.get("/api/export/master-report", async (req, res) => {
     const driverSuccess = {};
 
     deliveries.forEach(d => {
-      const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate && tsDate <= toDate) {
-        totalRegistrations++;
-        const dateStr = tsDate.toISOString().split('T')[0];
-        dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
+      totalRegistrations++;
+      const tsDate = d.createdAt || parseTimestamp(d.timestamp);
+      const dateStr = tsDate.toISOString().split('T')[0];
+      dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
 
-        const sType = (d.delivery_type || "unknown").toLowerCase();
-        if (serviceTypeCounts.hasOwnProperty(sType)) serviceTypeCounts[sType]++;
-        else serviceTypeCounts.unknown++;
+      const sType = (d.delivery_type || "unknown").toLowerCase();
+      if (serviceTypeCounts.hasOwnProperty(sType)) serviceTypeCounts[sType]++;
+      else serviceTypeCounts.unknown++;
 
-        const loc = d.pickup || "Unknown";
-        locationCounts[loc] = (locationCounts[loc] || 0) + 1;
+      const loc = d.pickup || "Unknown";
+      locationCounts[loc] = (locationCounts[loc] || 0) + 1;
 
-        const dId = d.assigned_driver_id ? d.assigned_driver_id.toString() : null;
-        if (dId) {
-          if (!driverSuccess[dId]) driverSuccess[dId] = { total: 0, successful: 0 };
-          driverSuccess[dId].total++;
-          if (d.status === "successful") driverSuccess[dId].successful++;
-        }
+      const dId = d.assigned_driver_id ? d.assigned_driver_id.toString() : null;
+      if (dId) {
+        if (!driverSuccess[dId]) driverSuccess[dId] = { total: 0, successful: 0 };
+        driverSuccess[dId].total++;
+        if (d.status === "successful" || d.status === "delivered") driverSuccess[dId].successful++;
       }
     });
 
@@ -1054,38 +1072,38 @@ app.get("/api/export/master-report", async (req, res) => {
 app.get("/api/export/daily-report", async (req, res) => {
   try {
     const { sinceDate, toDate, label } = getFilterDateRange(req.query);
-    const orders = await ordersCol.find({}).toArray();
+    const orders = await ordersCol.find({
+      createdAt: { $gte: sinceDate, $lte: toDate }
+    }).toArray();
 
     // 1. Initialize logic matching your Python 'defaultdict'
     const dailyStats = {};
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
-      const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate && tsDate <= toDate) {
-        const day = tsDate.toISOString().split('T')[0];
-        const status = (o.status || "pending").toLowerCase();
-        const price = parseInt(o.price) || 0;
+      const tsDate = o.createdAt || parseTimestamp(o.timestamp);
+      const day = tsDate.toISOString().split('T')[0];
+      const status = (o.status || "pending").toLowerCase();
+      const price = parseInt(o.price) || 0;
 
-        if (!dailyStats[day]) {
-          dailyStats[day] = {
-            successful: 0, unsuccessful: 0,
-            birr_100: 0, birr_200: 0, birr_300: 0,
-            total_price: 0
-          };
-        }
+      if (!dailyStats[day]) {
+        dailyStats[day] = {
+          successful: 0, unsuccessful: 0,
+          birr_100: 0, birr_200: 0, birr_300: 0,
+          total_price: 0
+        };
+      }
 
-        if (status === "successful") {
-          dailyStats[day].successful += 1;
-          dailyStats[day].total_price += price;
-          totalMoneyThisPeriod += price;
+      if (status === "successful" || status === "delivered") {
+        dailyStats[day].successful += 1;
+        dailyStats[day].total_price += price;
+        totalMoneyThisPeriod += price;
 
-          if (price === 100) dailyStats[day].birr_100 += 1;
-          else if (price === 200) dailyStats[day].birr_200 += 1;
-          else if (price === 300) dailyStats[day].birr_300 += 1;
-        } else if (status === "unsuccessful") {
-          dailyStats[day].unsuccessful += 1;
-        }
+        if (price === 100) dailyStats[day].birr_100 += 1;
+        else if (price === 200) dailyStats[day].birr_200 += 1;
+        else if (price === 300) dailyStats[day].birr_300 += 1;
+      } else if (status === "unsuccessful") {
+        dailyStats[day].unsuccessful += 1;
       }
     });
 
@@ -1160,7 +1178,11 @@ app.get("/api/export/drivers-report", async (req, res) => {
     const daysDiff = Math.max(1, Math.round((toDate - sinceDate) / (1000 * 60 * 60 * 24)));
 
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
-    const orders = await ordersCol.find({}).toArray();
+    const orders = await ordersCol.find({
+      createdAt: { $gte: sinceDate, $lte: toDate },
+      status: { $in: ["successful", "delivered"] }
+    }).toArray();
+
     const drivers = await driversCol.find({}).toArray();
 
     // Map driver IDs to names for quick lookup
@@ -1173,11 +1195,10 @@ app.get("/api/export/drivers-report", async (req, res) => {
     const dailyBreakdown = {};
 
     orders.forEach(o => {
-      const tsDate = parseTimestamp(o.timestamp);
+      const tsDate = o.createdAt || parseTimestamp(o.timestamp);
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
-      // Filter: Within date range AND successful status AND has a driver
-      if (tsDate >= sinceDate && tsDate <= toDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+      if (driverId) {
         const price = parseInt(o.price) || 0;
         const dateStr = tsDate.toISOString().split('T')[0];
 
