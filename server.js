@@ -884,6 +884,7 @@ const generateComplexDriverPDF = async (res, dateRangeLabel, summaryRows, breakd
     prepareRow: (row) => doc.fontSize(8).font(row[0] === "TOTAL" ? "Helvetica-Bold" : "Helvetica")
   });
 
+  // Always start breakdown on a new page for clarity
   doc.addPage();
 
   // Section 2: Daily Breakdown per Driver
@@ -891,6 +892,11 @@ const generateComplexDriverPDF = async (res, dateRangeLabel, summaryRows, breakd
   doc.moveDown();
 
   for (const item of breakdownData) {
+    // Check if we have enough space for the title and at least a few rows (approx 150 units)
+    if (doc.y > 650) {
+      doc.addPage();
+    }
+
     doc.fontSize(12).font('Helvetica-Bold').fillColor('#2563eb').text(`Driver: ${item.driverName}`);
     doc.fillColor('black');
     doc.moveDown(0.5);
@@ -900,15 +906,16 @@ const generateComplexDriverPDF = async (res, dateRangeLabel, summaryRows, breakd
       rows: item.rows
     }, {
       prepareHeader: () => doc.fontSize(9).font("Helvetica-Bold"),
-      prepareRow: () => doc.fontSize(8).font("Helvetica")
+      prepareRow: () => doc.fontSize(8).font("Helvetica"),
+      // Explicitly set column sizes to prevent overflow
+      columnSize: [250, 150]
     });
-    doc.moveDown();
+    doc.moveDown(2); // More space between drivers
   }
 
   doc.end();
 };
 const generateMasterRegistrationPDF = async (res, dateRangeLabel, summary, daily, drivers, locations) => {
-  const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
   doc.on('error', err => {
