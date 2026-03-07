@@ -661,24 +661,17 @@ app.post("/api/send_sms", async (req, res) => {
 app.get("/api/analytics/detailed", async (req, res) => {
   try {
     const { startDate, endDate, days } = req.query;
-    let sinceDate, toDate;
+    const filter = getFilterDateRange(req.query);
+    const { sinceDate, toDate, sinceStr, toStr } = filter;
 
-    if (startDate && endDate) {
-      sinceDate = new Date(startDate);
-      sinceDate.setUTCHours(0, 0, 0, 0);
-      toDate = new Date(endDate);
-      toDate.setUTCHours(23, 59, 59, 999);
-    } else {
-      const d = parseInt(days) || 30;
-      const now = new Date();
-      sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
-      toDate = now;
-    }
-
-    // 2. Fetch data using optimized MongoDB query
-    // We use createdAt because it's a Date object, making filtering faster and more accurate than parsing strings
     const deliveries = await ordersCol.find({
-      createdAt: { $gte: sinceDate, $lte: toDate }
+      $or: [
+        { createdAt: { $gte: sinceDate, $lte: toDate } },
+        {
+          createdAt: { $exists: false },
+          timestamp: { $gte: sinceStr, $lte: toStr }
+        }
+      ]
     }).toArray();
 
     const driversData = await driversCol.find({}).toArray();
@@ -776,31 +769,29 @@ app.get("/api/analytics/detailed", async (req, res) => {
 const getFilterDateRange = (query) => {
   const { startDate, endDate, days } = query;
   const now = new Date();
+  let sinceDate, toDate;
 
   if (startDate && endDate) {
-    const s = new Date(startDate);
-    const e = new Date(endDate);
-
-    // Set to start of day (local Addis Ababa context)
-    s.setHours(0, 0, 0, 0);
-    // Set to end of day
-    e.setHours(23, 59, 59, 999);
-
-    return {
-      sinceDate: s,
-      toDate: e,
-      label: `${s.toISOString().split('T')[0]} to ${e.toISOString().split('T')[0]}`
-    };
+    sinceDate = new Date(startDate);
+    sinceDate.setHours(0, 0, 0, 0);
+    toDate = new Date(endDate);
+    toDate.setHours(23, 59, 59, 999);
+  } else {
+    const d = parseInt(days) || 30;
+    sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
+    sinceDate.setHours(0, 0, 0, 0);
+    toDate = now;
   }
 
-  const d = parseInt(days) || 30;
-  const sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
-  sinceDate.setHours(0, 0, 0, 0);
+  const pad = n => String(n).padStart(2, '0');
+  const formatS = dt => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
 
   return {
     sinceDate,
-    toDate: now,
-    label: `Last ${d} Days`
+    toDate,
+    sinceStr: formatS(sinceDate),
+    toStr: formatS(toDate),
+    label: startDate && endDate ? `${sinceDate.toISOString().split('T')[0]} to ${toDate.toISOString().split('T')[0]}` : `Last ${parseInt(days) || 30} Days`
   };
 };
 
@@ -1005,10 +996,16 @@ const generateMasterRegistrationPDF = async (res, dateRangeLabel, summary, daily
 // 1. MASTER REPORT
 app.get("/api/export/master-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
+    const { sinceDate, toDate, sinceStr, toStr, label } = getFilterDateRange(req.query);
 
     const deliveries = await ordersCol.find({
-      createdAt: { $gte: sinceDate, $lte: toDate }
+      $or: [
+        { createdAt: { $gte: sinceDate, $lte: toDate } },
+        {
+          createdAt: { $exists: false },
+          timestamp: { $gte: sinceStr, $lte: toStr }
+        }
+      ]
     }).toArray();
 
     const driversData = await driversCol.find({}).toArray();
@@ -1078,9 +1075,15 @@ app.get("/api/export/master-report", async (req, res) => {
 
 app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
+    const { sinceDate, toDate, sinceStr, toStr, label } = getFilterDateRange(req.query);
     const orders = await ordersCol.find({
-      createdAt: { $gte: sinceDate, $lte: toDate }
+      $or: [
+        { createdAt: { $gte: sinceDate, $lte: toDate } },
+        {
+          createdAt: { $exists: false },
+          timestamp: { $gte: sinceStr, $lte: toStr }
+        }
+      ]
     }).toArray();
 
     // 1. Initialize logic matching your Python 'defaultdict'
@@ -1181,12 +1184,18 @@ app.get("/api/export/daily-report", async (req, res) => {
 
 app.get("/api/export/drivers-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
+    const { sinceDate, toDate, sinceStr, toStr, label } = getFilterDateRange(req.query);
     const daysDiff = Math.max(1, Math.round((toDate - sinceDate) / (1000 * 60 * 60 * 24)));
 
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({
-      createdAt: { $gte: sinceDate, $lte: toDate },
+      $or: [
+        { createdAt: { $gte: sinceDate, $lte: toDate } },
+        {
+          createdAt: { $exists: false },
+          timestamp: { $gte: sinceStr, $lte: toStr }
+        }
+      ],
       status: { $in: ["successful", "delivered"] }
     }).toArray();
 
@@ -1270,16 +1279,25 @@ app.get("/api/export/drivers-report", async (req, res) => {
 });
 app.get("/api/export/customers-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
-    // 1. Fetch all deliveries
-    const deliveries = await ordersCol.find({}).toArray();
+    const { sinceDate, toDate, sinceStr, toStr, label } = getFilterDateRange(req.query);
+    // 1. Fetch filtered deliveries
+    const deliveries = await ordersCol.find({
+      $or: [
+        { createdAt: { $gte: sinceDate, $lte: toDate } },
+        {
+          createdAt: { $exists: false },
+          timestamp: { $gte: sinceStr, $lte: toStr }
+        }
+      ]
+    }).toArray();
 
     const senderCounts = {};
     const receiverCounts = {};
 
     // 2. Aggregate counts per phone number
     deliveries.forEach((d) => {
-      const tsDate = parseTimestamp(d.timestamp);
+      const tsDate = d.createdAt || parseTimestamp(d.timestamp);
+      // Extra safety check (though DB query should handle it)
       if (!(tsDate >= sinceDate && tsDate <= toDate)) return;
 
       const sender = d.sender_phone;
