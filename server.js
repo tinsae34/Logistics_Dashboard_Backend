@@ -7,28 +7,16 @@ const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
 const app = express();
-app.set('trust proxy', 1);
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
-const helmet = require("helmet");
-const rateLimit = require("express-rate-limit");
 const serviceAccount = require("./firebase-key.json"); // Download from Firebase Console
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
 });
 
-app.use(helmet()); // 🛡️ Security Headers
-app.use(cors()); // 🌐 Enable CORS for all routes
-app.use(express.json({ limit: "10kb" })); // 📦 Request Size Limits
-
-// Rate Limiter
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
-  message: { error: "Too many requests, please try again later." },
-});
-app.use("/api/", limiter);
+app.use(cors());
+app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
@@ -105,6 +93,13 @@ async function initDb() {
 /* ---------------- HELPERS (Moved outside to be accessible) ---------------- */
 const broadcastUpdate = (order) => {
   io.emit("order_updated", {
+    ...order,
+    _id: order._id.toString(),
+  });
+};
+
+const emitStatusUpdate = (order) => {
+  io.emit("order_status_updated", {
     ...order,
     _id: order._id.toString(),
   });
@@ -235,6 +230,7 @@ io.on("connection", async (socket) => {
 
       // Existing broadcasts
       io.emit("order_updated", updatedOrder);
+      emitStatusUpdate(updatedOrder);
       // Notify the specific driver room
       io.to(driver_id).emit("driver_new_order", updatedOrder);
       io.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
@@ -267,6 +263,7 @@ io.on("connection", async (socket) => {
       if (doc) {
         const sanitized = { ...doc, _id: doc._id.toString() };
         io.emit("order_updated", sanitized);
+        emitStatusUpdate(sanitized);
         ack?.({ success: true });
       } else {
         ack?.({ success: false, error: "Order not found" });
@@ -302,6 +299,7 @@ app.post("/api/status-sync", async (req, res) => {
 
     // 🔥 This updates the Dashboard UI in real-time
     io.emit("order_updated", sanitized);
+    emitStatusUpdate(sanitized);
 
     res.json({ success: true });
   } catch (err) {
@@ -442,6 +440,7 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
 
     // 🔥 Use both emits for backward and forward compatibility
     io.emit("order_updated", sanitizedOrder);
+    emitStatusUpdate(sanitizedOrder);
 
     res.json(sanitizedOrder);
   } catch (err) {
@@ -660,19 +659,11 @@ app.post("/api/send_sms", async (req, res) => {
 
 app.get("/api/analytics/detailed", async (req, res) => {
   try {
-    const { startDate, endDate, days } = req.query;
-    let sinceDate, toDate;
+    // 1. Get the 'days' range from query (defaults to 30)
+    const days = parseInt(req.query.days) || 30;
 
-    if (startDate && endDate) {
-      sinceDate = new Date(startDate);
-      toDate = new Date(endDate);
-      toDate.setHours(23, 59, 59, 999);
-    } else {
-      const d = parseInt(days) || 30;
-      const now = new Date();
-      sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
-      toDate = now;
-    }
+    const now = new Date();
+    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 
     // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
     const deliveries = await ordersCol.find({}).toArray();
@@ -704,7 +695,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       if (!(ts instanceof Date) || isNaN(ts)) return;
 
       // --- Time Range Filter ---
-      if (ts < sinceDate || ts > toDate) return;
+      if (ts < sinceDate) return;
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -771,26 +762,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
 /* ---------------- HELPERS & EXPORT LOGIC ---------------- */
 
-const getFilterDateRange = (query) => {
-  const { startDate, endDate, days } = query;
-  if (startDate && endDate) {
-    const sinceDate = new Date(startDate);
-    const toDate = new Date(endDate);
-    toDate.setHours(23, 59, 59, 999);
-    return {
-      sinceDate,
-      toDate,
-      label: `${sinceDate.toISOString().split('T')[0]} to ${toDate.toISOString().split('T')[0]}`
-    };
-  }
-  const d = parseInt(days) || 30;
+const getFilterDate = (days) => {
   const now = new Date();
-  const sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
-  return {
-    sinceDate,
-    toDate: now,
-    label: `Last ${d} Days`
-  };
+  return new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 };
 
 const parseTimestamp = (ts) => {
@@ -800,18 +774,13 @@ const parseTimestamp = (ts) => {
   return new Date(ts);
 };
 
-const generatePDF = async (res, title, headers, rows, fileName, summaryData = null, dateRangeLabel = "") => {
+const generatePDF = async (res, title, headers, rows, fileName, summaryData = null) => {
   const doc = new PDFDocument({ margin: 30, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=${fileName}.pdf`);
   doc.pipe(res);
 
   doc.fontSize(16).font('Helvetica-Bold').text(title);
-  doc.fontSize(12).font('Helvetica-Bold').fillColor('#555555').text("Tech City Plc");
-  if (dateRangeLabel) {
-    doc.fontSize(10).font('Helvetica').text(`Date Range: ${dateRangeLabel}`);
-  }
-  doc.fillColor('black');
   doc.moveDown(0.5);
 
   if (summaryData) {
@@ -843,19 +812,14 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   doc.end();
 };
 
-const generateComplexDriverPDF = async (res, dateRangeLabel, summaryRows, breakdownData) => {
+const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
   doc.pipe(res);
 
   // Section 1: Summary Title
-  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report`);
-  doc.fontSize(12).font('Helvetica-Bold').fillColor('#555555').text("Tech City Plc");
-  if (dateRangeLabel) {
-    doc.fontSize(10).font('Helvetica').text(`Date Range: ${dateRangeLabel}`);
-  }
-  doc.fillColor('black');
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
   doc.moveDown();
 
   // Summary Table
@@ -890,7 +854,7 @@ const generateComplexDriverPDF = async (res, dateRangeLabel, summaryRows, breakd
 
   doc.end();
 };
-const generateMasterRegistrationPDF = async (res, dateRangeLabel, summary, daily, drivers, locations) => {
+const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
   const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
@@ -902,12 +866,7 @@ const generateMasterRegistrationPDF = async (res, dateRangeLabel, summary, daily
   res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
   doc.pipe(res);
 
-  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report`, { align: 'center' });
-  doc.fontSize(12).font('Helvetica-Bold').fillColor('#555555').text("Tech City Plc", { align: 'center' });
-  if (dateRangeLabel) {
-    doc.fontSize(10).font('Helvetica').text(`Date Range: ${dateRangeLabel}`, { align: 'center' });
-  }
-  doc.fillColor('black');
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
   doc.moveDown();
 
   // Updated safeTable to accept column widths
@@ -981,7 +940,8 @@ const generateMasterRegistrationPDF = async (res, dateRangeLabel, summary, daily
 // 1. MASTER REPORT
 app.get("/api/export/master-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
@@ -997,7 +957,7 @@ app.get("/api/export/master-report", async (req, res) => {
 
     deliveries.forEach(d => {
       const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate && tsDate <= toDate) {
+      if (tsDate >= sinceDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
@@ -1043,7 +1003,7 @@ app.get("/api/export/master-report", async (req, res) => {
         return [String(loc), String(count), perc];
       });
 
-    await generateMasterRegistrationPDF(res, label, summaryRows, dailyRows, driverRows, locationRows);
+    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
     console.error("❌ Master PDF Route Error:", err);
@@ -1053,7 +1013,8 @@ app.get("/api/export/master-report", async (req, res) => {
 
 app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
     const orders = await ordersCol.find({}).toArray();
 
     // 1. Initialize logic matching your Python 'defaultdict'
@@ -1062,7 +1023,7 @@ app.get("/api/export/daily-report", async (req, res) => {
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate && tsDate <= toDate) {
+      if (tsDate >= sinceDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
         const price = parseInt(o.price) || 0;
@@ -1131,7 +1092,7 @@ app.get("/api/export/daily-report", async (req, res) => {
     // 4. Define Summary Section matching Python p.drawString
     const summaryData = {
       "Total Money This Period": `${totalMoneyThisPeriod} Br`,
-      "Report Range": label,
+      "Report Range": `Last ${days} Days`,
       "Total Successful": totals.s
     };
 
@@ -1142,9 +1103,8 @@ app.get("/api/export/daily-report", async (req, res) => {
       "Daily Registrations Report",
       headers,
       rows,
-      `Daily_Report`,
-      summaryData,
-      label
+      `Daily_Report_${days}d`,
+      summaryData
     );
 
   } catch (err) {
@@ -1156,8 +1116,8 @@ app.get("/api/export/daily-report", async (req, res) => {
 
 app.get("/api/export/drivers-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
-    const daysDiff = Math.max(1, Math.round((toDate - sinceDate) / (1000 * 60 * 60 * 24)));
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
@@ -1177,7 +1137,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
       // Filter: Within date range AND successful status AND has a driver
-      if (tsDate >= sinceDate && tsDate <= toDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+      if (tsDate >= sinceDate && (o.status || "").toLowerCase() === "successful" && driverId) {
         const price = parseInt(o.price) || 0;
         const dateStr = tsDate.toISOString().split('T')[0];
 
@@ -1206,7 +1166,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
         s.birr_300.toString(),
         s.count.toString(),
         `${s.total_price} Br`,
-        (s.count / daysDiff).toFixed(2)
+        (s.count / days).toFixed(2)
       ];
     });
 
@@ -1220,7 +1180,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
 
       summaryRows.push([
         "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(),
-        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / daysDiff).toFixed(2)
+        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
       ]);
     }
 
@@ -1233,7 +1193,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
-    await generateComplexDriverPDF(res, label, summaryRows, breakdownData);
+    await generateComplexDriverPDF(res, days, summaryRows, breakdownData);
 
   } catch (err) {
     console.error("❌ Driver Report Error:", err);
@@ -1242,7 +1202,6 @@ app.get("/api/export/drivers-report", async (req, res) => {
 });
 app.get("/api/export/customers-report", async (req, res) => {
   try {
-    const { sinceDate, toDate, label } = getFilterDateRange(req.query);
     // 1. Fetch all deliveries
     const deliveries = await ordersCol.find({}).toArray();
 
@@ -1251,9 +1210,6 @@ app.get("/api/export/customers-report", async (req, res) => {
 
     // 2. Aggregate counts per phone number
     deliveries.forEach((d) => {
-      const tsDate = parseTimestamp(d.timestamp);
-      if (!(tsDate >= sinceDate && tsDate <= toDate)) return;
-
       const sender = d.sender_phone;
       const receiver = d.receiver_phone;
 
@@ -1320,9 +1276,7 @@ app.get("/api/export/customers-report", async (req, res) => {
       "Most Active Users Report",
       headers,
       rows,
-      "most_active_users",
-      null,
-      label
+      "most_active_users"
     );
 
   } catch (err) {
@@ -1559,6 +1513,7 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
 
 
 
