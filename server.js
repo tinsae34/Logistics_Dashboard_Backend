@@ -772,10 +772,10 @@ const getFilterDateRange = (query) => {
   let sinceDate, toDate;
 
   if (startDate && endDate) {
-    const startStr = startDate.split('T')[0];
-    const endStr = endDate.split('T')[0];
-    sinceDate = new Date(`${startStr}T00:00:00.000Z`);
-    toDate = new Date(`${endStr}T23:59:59.999Z`);
+    sinceDate = new Date(startDate);
+    sinceDate.setHours(0, 0, 0, 0);
+    toDate = new Date(endDate);
+    toDate.setHours(23, 59, 59, 999);
   } else {
     const d = parseInt(days) || 30;
     sinceDate = new Date(now.getTime() - (d * 24 * 60 * 60 * 1000));
