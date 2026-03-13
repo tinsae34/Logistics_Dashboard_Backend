@@ -140,6 +140,17 @@ io.on("connection", async (socket) => {
       const _id = safeObjectId(order_id);
       if (!_id) return ack?.({ success: false, message: "Invalid ID" });
 
+      const order = await ordersCol.findOne({ _id });
+      if (!order) return ack?.({ success: false, message: "Order not found" });
+
+      const LOCKED_STATUSES = ["accepted", "picked_up", "on_the_way", "delivered", "successful", "completed"];
+      const isLocked = order.status && LOCKED_STATUSES.includes(order.status.toLowerCase());
+      const isChangingDriver = updates.hasOwnProperty("assigned_driver_id");
+
+      if (isLocked && isChangingDriver) {
+        return ack?.({ success: false, message: `Order is already ${order.status} and driver cannot be changed.` });
+      }
+
       const resDoc = await ordersCol.findOneAndUpdate(
         { _id },
         { $set: updates },
@@ -147,7 +158,6 @@ io.on("connection", async (socket) => {
       );
 
       const doc = resDoc.value || resDoc;
-      if (!doc) return ack?.({ success: false, message: "Order not found" });
 
       broadcastUpdate(doc);
       ack?.({ success: true });
@@ -174,6 +184,11 @@ io.on("connection", async (socket) => {
 
       if (!order || !driver) {
         return ack?.({ success: false, error: "Order or Driver not found" });
+      }
+
+      const LOCKED_STATUSES = ["accepted", "picked_up", "on_the_way", "delivered", "successful", "completed"];
+      if (order.status && LOCKED_STATUSES.includes(order.status.toLowerCase())) {
+        return ack?.({ success: false, error: `Order is already ${order.status} and cannot be reassigned.` });
       }
 
       const update = {
@@ -376,11 +391,15 @@ app.post("/api/assign_driver/:id", async (req, res) => {
     if (!order) return res.status(404).json({ error: "Order not found" });
     if (!driver) return res.status(404).json({ error: "Driver not found" });
 
-    // Prepare update (do NOT touch status)
+    const LOCKED_STATUSES = ["accepted", "picked_up", "on_the_way", "delivered", "successful", "completed"];
+    if (order.status && LOCKED_STATUSES.includes(order.status.toLowerCase())) {
+      return res.status(400).json({ error: `Order is already ${order.status} and cannot be reassigned.` });
+    }
+
+    // Prepare update (do NOT touch status if it's already a significant state, but assign_driver usually sets it to 'assigned' if pending)
     const update = {
       assigned_driver_id: driverObjectId,
       assigned_driver_name: driver.name,
-
     };
 
     // Perform update safely
@@ -1513,7 +1532,6 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
 
 
 
