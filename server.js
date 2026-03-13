@@ -53,18 +53,6 @@ const sendPushNotification = async (token, title, body, data = {}) => {
   }
 };
 
-const notifyDriverAppOfUpdate = async (orderId) => {
-  try {
-    if (!orderId) return;
-    await axios.post("https://driverappserver-production.up.railway.app/api/internal/sync_order", {
-      order_id: orderId.toString()
-    }, { timeout: 3000 });
-    console.log(`📡 Notified Driver App Server of update for order: ${orderId}`);
-  } catch (err) {
-    console.error(`⚠️ Failed to notify Driver App Server (sync_order):`, err.message);
-  }
-};
-
 const safeObjectId = (id) => {
   if (!id) return null;
   return ObjectId.isValid(id) ? new ObjectId(id) : null;
@@ -191,7 +179,7 @@ io.on("connection", async (socket) => {
       const update = {
         assigned_driver_id: driverObjectId,
         assigned_driver_name: driver.name,
-        status: "assigned",
+        status: "pending",
         assigned_at: new Date(),
       };
 
@@ -247,9 +235,6 @@ io.on("connection", async (socket) => {
       io.to(driver_id).emit("driver_new_order", updatedOrder);
       io.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
 
-      // 🔥 Sync with Python Backend (Trigger refresh for ALL drivers)
-      notifyDriverAppOfUpdate(updatedOrder._id);
-
       ack?.({ success: true, order: updatedOrder });
     } catch (err) {
       console.error("❌ assign_driver error:", err);
@@ -279,10 +264,6 @@ io.on("connection", async (socket) => {
         const sanitized = { ...doc, _id: doc._id.toString() };
         io.emit("order_updated", sanitized);
         emitStatusUpdate(sanitized);
-
-        // 🔥 Sync with Python Backend
-        notifyDriverAppOfUpdate(sanitized._id);
-
         ack?.({ success: true });
       } else {
         ack?.({ success: false, error: "Order not found" });
@@ -395,11 +376,11 @@ app.post("/api/assign_driver/:id", async (req, res) => {
     if (!order) return res.status(404).json({ error: "Order not found" });
     if (!driver) return res.status(404).json({ error: "Driver not found" });
 
-    // Prepare update (do NOT touch status)
+    // Prepare update (reset status to pending for driver re-assignment)
     const update = {
       assigned_driver_id: driverObjectId,
       assigned_driver_name: driver.name,
-
+      status: "pending",
     };
 
     // Perform update safely
@@ -424,9 +405,6 @@ app.post("/api/assign_driver/:id", async (req, res) => {
 
     // 🔔 Notify the assigned driver only
     io.to(driverId).emit("driver_assigned", { order_id: updatedOrder._id });
-
-    // 🔥 Sync with Python Backend (Trigger refresh for ALL drivers)
-    notifyDriverAppOfUpdate(updatedOrder._id);
 
     return res.json({ success: true, order: updatedOrder });
   } catch (err) {
