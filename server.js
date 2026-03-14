@@ -179,7 +179,7 @@ io.on("connection", async (socket) => {
       const update = {
         assigned_driver_id: driverObjectId,
         assigned_driver_name: driver.name,
-        status: "assigned",
+        status: "pending",
         assigned_at: new Date(),
       };
 
@@ -376,11 +376,11 @@ app.post("/api/assign_driver/:id", async (req, res) => {
     if (!order) return res.status(404).json({ error: "Order not found" });
     if (!driver) return res.status(404).json({ error: "Driver not found" });
 
-    // Prepare update (do NOT touch status)
+    // Prepare update (reset status to pending for driver re-assignment)
     const update = {
       assigned_driver_id: driverObjectId,
       assigned_driver_name: driver.name,
-
+      status: "pending",
     };
 
     // Perform update safely
@@ -659,7 +659,11 @@ app.post("/api/send_sms", async (req, res) => {
 
 app.get("/api/analytics/detailed", async (req, res) => {
   try {
-    const { sinceDate, untilDate } = getRangeFilter(req);
+    // 1. Get the 'days' range from query (defaults to 30)
+    const days = parseInt(req.query.days) || 30;
+
+    const now = new Date();
+    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 
     // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
     const deliveries = await ordersCol.find({}).toArray();
@@ -691,7 +695,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       if (!(ts instanceof Date) || isNaN(ts)) return;
 
       // --- Time Range Filter ---
-      if (ts < sinceDate || ts > untilDate) return;
+      if (ts < sinceDate) return;
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -758,28 +762,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
 /* ---------------- HELPERS & EXPORT LOGIC ---------------- */
 
-const getFilterDate = (days, startDate = null) => {
-  if (startDate) return new Date(startDate);
+const getFilterDate = (days) => {
   const now = new Date();
   return new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
-};
-
-const getRangeFilter = (req) => {
-  const { days, startDate, endDate } = req.query;
-  const numDays = parseInt(days) || 30;
-
-  let sinceDate, untilDate;
-
-  if (startDate && endDate) {
-    sinceDate = new Date(startDate);
-    untilDate = new Date(endDate);
-    untilDate.setHours(23, 59, 59, 999);
-  } else {
-    sinceDate = getFilterDate(numDays);
-    untilDate = new Date(); // Current time
-  }
-
-  return { sinceDate, untilDate, days: numDays };
 };
 
 const parseTimestamp = (ts) => {
@@ -955,7 +940,8 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
 // 1. MASTER REPORT
 app.get("/api/export/master-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, days } = getRangeFilter(req);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
@@ -971,7 +957,7 @@ app.get("/api/export/master-report", async (req, res) => {
 
     deliveries.forEach(d => {
       const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate && tsDate <= untilDate) {
+      if (tsDate >= sinceDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
@@ -1027,7 +1013,8 @@ app.get("/api/export/master-report", async (req, res) => {
 
 app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, days } = getRangeFilter(req);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
     const orders = await ordersCol.find({}).toArray();
 
     // 1. Initialize logic matching your Python 'defaultdict'
@@ -1036,7 +1023,7 @@ app.get("/api/export/daily-report", async (req, res) => {
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate && tsDate <= untilDate) {
+      if (tsDate >= sinceDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
         const price = parseInt(o.price) || 0;
@@ -1129,7 +1116,8 @@ app.get("/api/export/daily-report", async (req, res) => {
 
 app.get("/api/export/drivers-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, days } = getRangeFilter(req);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
@@ -1149,7 +1137,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
       // Filter: Within date range AND successful status AND has a driver
-      if (tsDate >= sinceDate && tsDate <= untilDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+      if (tsDate >= sinceDate && (o.status || "").toLowerCase() === "successful" && driverId) {
         const price = parseInt(o.price) || 0;
         const dateStr = tsDate.toISOString().split('T')[0];
 
