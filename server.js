@@ -610,8 +610,8 @@ async function sendSms(phoneNumber, message) {
   }
 }
 
-// API route to notify driver & customer
-app.post("/api/send_sms", async (req, res) => {
+// API route to notify driver only
+app.post("/api/send_driver_sms", async (req, res) => {
   try {
     const { delivery_id } = req.body;
     if (!delivery_id) return res.status(400).json({ success: false, error: "Missing delivery_id" });
@@ -636,21 +636,46 @@ app.post("/api/send_sms", async (req, res) => {
     const messageDriver =
       `🚚 New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\n Quantity: ${quantity}\n Payment Collect from: ${collectFrom}`;
 
-    const messageCustomer =
-      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver.name || "N/A"} - ${driver.phone || "N/A"} (${driver.vehicle_plate || "N/A"})\nTolo Delivery`;
+    const sent = await sendSms(driver.phone, messageDriver);
+    if (!sent) throw new Error("AfroMessage failed");
 
-    await sendSms(driver.phone, messageDriver);
-    await sendSms(senderPhone, messageCustomer);
-    await sendSms(receiverPhone, messageCustomer);
-
-    await ordersCol.updateOne(
-      { _id: safeObjectId(delivery_id) },
-      { $set: { notified: true } }
-    );
-
-    res.json({ success: true, message: "Driver and customer notified successfully" });
+    res.json({ success: true, message: "Driver notified successfully" });
   } catch (err) {
-    console.error("❌ Error sending SMS:", err);
+    console.error("❌ Error sending Driver SMS:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API route to notify customer only
+app.post("/api/send_customer_sms", async (req, res) => {
+  try {
+    const { delivery_id } = req.body;
+    if (!delivery_id) return res.status(400).json({ success: false, error: "Missing delivery_id" });
+
+    const delivery = await ordersCol.findOne({ _id: safeObjectId(delivery_id) });
+    if (!delivery) return res.status(404).json({ success: false, error: "Order not found" });
+
+    const driver = delivery.assigned_driver_id
+      ? await driversCol.findOne({ _id: safeObjectId(delivery.assigned_driver_id) })
+      : null;
+
+    const pickup = delivery.pickup || "N/A";
+    const dropoff = delivery.dropoff || "N/A";
+    const senderPhone = delivery.sender_phone || "N/A";
+    const receiverPhone = delivery.receiver_phone || "N/A";
+    const item = delivery.item_description || "N/A";
+    const price = delivery.price || "N/A";
+    const quantity = delivery.quantity || 1;
+
+    const messageCustomer =
+      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver ? driver.name : "N/A"} - ${driver ? driver.phone : "N/A"} (${driver ? driver.vehicle_plate : "N/A"})\nTolo Delivery`;
+
+    if (senderPhone && senderPhone !== "N/A") await sendSms(senderPhone, messageCustomer);
+    if (receiverPhone && receiverPhone !== "N/A") await sendSms(receiverPhone, messageCustomer);
+
+    res.json({ success: true, message: "Customer notified successfully" });
+  } catch (err) {
+    console.error("❌ Error sending Customer SMS:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
