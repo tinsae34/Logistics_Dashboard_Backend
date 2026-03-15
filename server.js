@@ -1366,7 +1366,7 @@ app.get("/api/drivers", async (req, res) => {
 // 2. ADD NEW DRIVER
 app.post("/api/drivers/add", async (req, res) => {
   try {
-    const { name, phone, vehicle } = req.body;
+    const { name, phone, vehicle_plate, driver_type } = req.body;
 
     if (!name || !phone) {
       return res.status(400).json({ error: "Name and Phone are required" });
@@ -1375,7 +1375,8 @@ app.post("/api/drivers/add", async (req, res) => {
     const newDriver = {
       name,
       phone,
-      vehicle: vehicle || "N/A",
+      vehicle_plate: vehicle_plate || "N/A",
+      driver_type: driver_type || "official",
       createdAt: new Date()
     };
 
@@ -1390,7 +1391,7 @@ app.post("/api/drivers/add", async (req, res) => {
 app.put("/api/drivers/edit/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, phone, vehicle } = req.body;
+    const { name, phone, vehicle_plate, driver_type } = req.body;
 
     const result = await driversCol.updateOne(
       { _id: new ObjectId(id) },
@@ -1398,7 +1399,8 @@ app.put("/api/drivers/edit/:id", async (req, res) => {
         $set: {
           name,
           phone,
-          vehicle,
+          vehicle_plate,
+          driver_type,
           updatedAt: new Date()
         }
       }
