@@ -179,7 +179,7 @@ io.on("connection", async (socket) => {
       const update = {
         assigned_driver_id: driverObjectId,
         assigned_driver_name: driver.name,
-        status: "assigned",
+        status: "pending",
         assigned_at: new Date(),
       };
 
@@ -376,11 +376,11 @@ app.post("/api/assign_driver/:id", async (req, res) => {
     if (!order) return res.status(404).json({ error: "Order not found" });
     if (!driver) return res.status(404).json({ error: "Driver not found" });
 
-    // Prepare update (do NOT touch status)
+    // Prepare update (reset status to pending for driver re-assignment)
     const update = {
       assigned_driver_id: driverObjectId,
       assigned_driver_name: driver.name,
-
+      status: "pending",
     };
 
     // Perform update safely
@@ -610,8 +610,8 @@ async function sendSms(phoneNumber, message) {
   }
 }
 
-// API route to notify driver & customer
-app.post("/api/send_sms", async (req, res) => {
+// API route to notify driver only
+app.post("/api/send_driver_sms", async (req, res) => {
   try {
     const { delivery_id } = req.body;
     if (!delivery_id) return res.status(400).json({ success: false, error: "Missing delivery_id" });
@@ -636,21 +636,46 @@ app.post("/api/send_sms", async (req, res) => {
     const messageDriver =
       `🚚 New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\n Quantity: ${quantity}\n Payment Collect from: ${collectFrom}`;
 
-    const messageCustomer =
-      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver.name || "N/A"} - ${driver.phone || "N/A"} (${driver.vehicle_plate || "N/A"})\nTolo Delivery`;
+    const sent = await sendSms(driver.phone, messageDriver);
+    if (!sent) throw new Error("AfroMessage failed");
 
-    await sendSms(driver.phone, messageDriver);
-    await sendSms(senderPhone, messageCustomer);
-    await sendSms(receiverPhone, messageCustomer);
-
-    await ordersCol.updateOne(
-      { _id: safeObjectId(delivery_id) },
-      { $set: { notified: true } }
-    );
-
-    res.json({ success: true, message: "Driver and customer notified successfully" });
+    res.json({ success: true, message: "Driver notified successfully" });
   } catch (err) {
-    console.error("❌ Error sending SMS:", err);
+    console.error("❌ Error sending Driver SMS:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API route to notify customer only
+app.post("/api/send_customer_sms", async (req, res) => {
+  try {
+    const { delivery_id } = req.body;
+    if (!delivery_id) return res.status(400).json({ success: false, error: "Missing delivery_id" });
+
+    const delivery = await ordersCol.findOne({ _id: safeObjectId(delivery_id) });
+    if (!delivery) return res.status(404).json({ success: false, error: "Order not found" });
+
+    const driver = delivery.assigned_driver_id
+      ? await driversCol.findOne({ _id: safeObjectId(delivery.assigned_driver_id) })
+      : null;
+
+    const pickup = delivery.pickup || "N/A";
+    const dropoff = delivery.dropoff || "N/A";
+    const senderPhone = delivery.sender_phone || "N/A";
+    const receiverPhone = delivery.receiver_phone || "N/A";
+    const item = delivery.item_description || "N/A";
+    const price = delivery.price || "N/A";
+    const quantity = delivery.quantity || 1;
+
+    const messageCustomer =
+      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver ? driver.name : "N/A"} - ${driver ? driver.phone : "N/A"} (${driver ? driver.vehicle_plate : "N/A"})\nTolo Delivery`;
+
+    if (senderPhone && senderPhone !== "N/A") await sendSms(senderPhone, messageCustomer);
+    if (receiverPhone && receiverPhone !== "N/A") await sendSms(receiverPhone, messageCustomer);
+
+    res.json({ success: true, message: "Customer notified successfully" });
+  } catch (err) {
+    console.error("❌ Error sending Customer SMS:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -661,18 +686,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
   try {
     // 1. Get the 'days' range from query (defaults to 30)
     const days = parseInt(req.query.days) || 30;
-    const { startDate, endDate } = req.query;
 
-    let sinceDate, untilDate;
-    if (startDate && endDate) {
-      sinceDate = new Date(startDate);
-      untilDate = new Date(endDate);
-      untilDate.setHours(23, 59, 59, 999);
-    } else {
-      const now = new Date();
-      sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
-      untilDate = now;
-    }
+    const now = new Date();
+    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
 
     // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
     const deliveries = await ordersCol.find({}).toArray();
@@ -690,7 +706,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       driverPerformance: {},
       totalUsers: 0,
       totalMoney: 0,
-      birrCounts: { 100: 0, 150: 0, 200: 0, 250: 0, 300: 0, 350: 0, 400: 0, 450: 0 },
+      birrCounts: { 100: 0, 200: 0, 300: 0 },
       customerStats: []
     };
 
@@ -704,7 +720,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       if (!(ts instanceof Date) || isNaN(ts)) return;
 
       // --- Time Range Filter ---
-      if (ts < sinceDate || ts > untilDate) return;
+      if (ts < sinceDate) return;
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -724,7 +740,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       // 4. Revenue Logic
       if (status === "successful") {
         stats.totalMoney += price;
-        if ([100, 150, 200, 250, 300, 350, 400, 450].includes(price)) stats.birrCounts[price]++;
+        if ([100, 200, 300].includes(price)) stats.birrCounts[price]++;
       }
 
       // 5. Customer Aggregation
@@ -770,22 +786,6 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
 
 /* ---------------- HELPERS & EXPORT LOGIC ---------------- */
-
-const getFilterRange = (req) => {
-  const days = parseInt(req.query.days) || 30;
-  const { startDate, endDate } = req.query;
-  let sinceDate, untilDate;
-  if (startDate && endDate) {
-    sinceDate = new Date(startDate);
-    untilDate = new Date(endDate);
-    untilDate.setHours(23, 59, 59, 999);
-  } else {
-    const now = new Date();
-    sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
-    untilDate = now;
-  }
-  return { sinceDate, untilDate, label: startDate && endDate ? `${startDate} to ${endDate}` : `Last ${days} Days`, days };
-};
 
 const getFilterDate = (days) => {
   const now = new Date();
@@ -837,14 +837,14 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   doc.end();
 };
 
-const generateComplexDriverPDF = async (res, dateLabel, summaryRows, breakdownData) => {
+const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
   doc.pipe(res);
 
   // Section 1: Summary Title
-  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (${dateLabel})`);
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
   doc.moveDown();
 
   // Summary Table
@@ -879,7 +879,7 @@ const generateComplexDriverPDF = async (res, dateLabel, summaryRows, breakdownDa
 
   doc.end();
 };
-const generateMasterRegistrationPDF = async (res, dateLabel, summary, daily, drivers, locations) => {
+const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
   const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
@@ -891,7 +891,7 @@ const generateMasterRegistrationPDF = async (res, dateLabel, summary, daily, dri
   res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
   doc.pipe(res);
 
-  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (${dateLabel})`, { align: 'center' });
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
   doc.moveDown();
 
   // Updated safeTable to accept column widths
@@ -965,7 +965,8 @@ const generateMasterRegistrationPDF = async (res, dateLabel, summary, daily, dri
 // 1. MASTER REPORT
 app.get("/api/export/master-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, label } = getFilterRange(req);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
@@ -981,7 +982,7 @@ app.get("/api/export/master-report", async (req, res) => {
 
     deliveries.forEach(d => {
       const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate && tsDate <= untilDate) {
+      if (tsDate >= sinceDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
@@ -1027,7 +1028,7 @@ app.get("/api/export/master-report", async (req, res) => {
         return [String(loc), String(count), perc];
       });
 
-    await generateMasterRegistrationPDF(res, label, summaryRows, dailyRows, driverRows, locationRows);
+    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
     console.error("❌ Master PDF Route Error:", err);
@@ -1037,7 +1038,8 @@ app.get("/api/export/master-report", async (req, res) => {
 
 app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, label } = getFilterRange(req);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
     const orders = await ordersCol.find({}).toArray();
 
     // 1. Initialize logic matching your Python 'defaultdict'
@@ -1046,7 +1048,7 @@ app.get("/api/export/daily-report", async (req, res) => {
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate && tsDate <= untilDate) {
+      if (tsDate >= sinceDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
         const price = parseInt(o.price) || 0;
@@ -1054,7 +1056,7 @@ app.get("/api/export/daily-report", async (req, res) => {
         if (!dailyStats[day]) {
           dailyStats[day] = {
             successful: 0, unsuccessful: 0,
-            birr_100: 0, birr_150: 0, birr_200: 0, birr_250: 0, birr_300: 0, birr_350: 0, birr_400: 0, birr_450: 0,
+            birr_100: 0, birr_200: 0, birr_300: 0,
             total_price: 0
           };
         }
@@ -1065,13 +1067,8 @@ app.get("/api/export/daily-report", async (req, res) => {
           totalMoneyThisPeriod += price;
 
           if (price === 100) dailyStats[day].birr_100 += 1;
-          else if (price === 150) dailyStats[day].birr_150 += 1;
           else if (price === 200) dailyStats[day].birr_200 += 1;
-          else if (price === 250) dailyStats[day].birr_250 += 1;
           else if (price === 300) dailyStats[day].birr_300 += 1;
-          else if (price === 350) dailyStats[day].birr_350 += 1;
-          else if (price === 400) dailyStats[day].birr_400 += 1;
-          else if (price === 450) dailyStats[day].birr_450 += 1;
         } else if (status === "unsuccessful") {
           dailyStats[day].unsuccessful += 1;
         }
@@ -1087,13 +1084,8 @@ app.get("/api/export/daily-report", async (req, res) => {
         s.successful.toString(),
         s.unsuccessful.toString(),
         s.birr_100.toString(),
-        s.birr_150.toString(),
         s.birr_200.toString(),
-        s.birr_250.toString(),
         s.birr_300.toString(),
-        s.birr_350.toString(),
-        s.birr_400.toString(),
-        s.birr_450.toString(),
         (s.successful + s.unsuccessful).toString(),
         `${s.total_price} Br`
       ];
@@ -1104,30 +1096,20 @@ app.get("/api/export/daily-report", async (req, res) => {
       const s = dailyStats[day];
       acc.s += s.successful;
       acc.u += s.unsuccessful;
-      acc.b100 += s.birr_100;
-      acc.b150 += s.birr_150;
-      acc.b200 += s.birr_200;
-      acc.b250 += s.birr_250;
-      acc.b300 += s.birr_300;
-      acc.b350 += s.birr_350;
-      acc.b400 += s.birr_400;
-      acc.b450 += s.birr_450;
+      acc.b1 += s.birr_100;
+      acc.b2 += s.birr_200;
+      acc.b3 += s.birr_300;
       acc.tp += s.total_price;
       return acc;
-    }, { s: 0, u: 0, b100: 0, b150: 0, b200: 0, b250: 0, b300: 0, b350: 0, b400: 0, b450: 0, tp: 0 });
+    }, { s: 0, u: 0, b1: 0, b2: 0, b3: 0, tp: 0 });
 
     rows.push([
       "TOTAL",
       totals.s.toString(),
       totals.u.toString(),
-      totals.b100.toString(),
-      totals.b150.toString(),
-      totals.b200.toString(),
-      totals.b250.toString(),
-      totals.b300.toString(),
-      totals.b350.toString(),
-      totals.b400.toString(),
-      totals.b450.toString(),
+      totals.b1.toString(),
+      totals.b2.toString(),
+      totals.b3.toString(),
       (totals.s + totals.u).toString(),
       `${totals.tp} Br`
     ]);
@@ -1135,18 +1117,18 @@ app.get("/api/export/daily-report", async (req, res) => {
     // 4. Define Summary Section matching Python p.drawString
     const summaryData = {
       "Total Money This Period": `${totalMoneyThisPeriod} Br`,
-      "Report Range": label,
+      "Report Range": `Last ${days} Days`,
       "Total Successful": totals.s
     };
 
-    const headers = ["Date", "✔️", "❌", "100", "150", "200", "250", "300", "350", "400", "450", "Total", "Total Price"];
+    const headers = ["Date", "✔️", "❌", "100 Br", "200 Br", "300 Br", "Total", "Total Price"];
 
     await generatePDF(
       res,
       "Daily Registrations Report",
       headers,
       rows,
-      `Daily_Report`,
+      `Daily_Report_${days}d`,
       summaryData
     );
 
@@ -1159,7 +1141,8 @@ app.get("/api/export/daily-report", async (req, res) => {
 
 app.get("/api/export/drivers-report", async (req, res) => {
   try {
-    const { sinceDate, untilDate, label, days } = getFilterRange(req);
+    const days = parseInt(req.query.days) || 30;
+    const sinceDate = getFilterDate(days);
 
     // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
@@ -1179,25 +1162,20 @@ app.get("/api/export/drivers-report", async (req, res) => {
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
       // Filter: Within date range AND successful status AND has a driver
-      if (tsDate >= sinceDate && tsDate <= untilDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+      if (tsDate >= sinceDate && (o.status || "").toLowerCase() === "successful" && driverId) {
         const price = parseInt(o.price) || 0;
         const dateStr = tsDate.toISOString().split('T')[0];
 
         if (!driverStats[driverId]) {
-          driverStats[driverId] = { count: 0, total_price: 0, b100: 0, b150: 0, b200: 0, b250: 0, b300: 0, b350: 0, b400: 0, b450: 0 };
+          driverStats[driverId] = { count: 0, total_price: 0, birr_100: 0, birr_200: 0, birr_300: 0 };
           dailyBreakdown[driverId] = {};
         }
 
         driverStats[driverId].count++;
         driverStats[driverId].total_price += price;
-        if (price === 100) driverStats[driverId].b100++;
-        else if (price === 150) driverStats[driverId].b150++;
-        else if (price === 200) driverStats[driverId].b200++;
-        else if (price === 250) driverStats[driverId].b250++;
-        else if (price === 300) driverStats[driverId].b300++;
-        else if (price === 350) driverStats[driverId].b350++;
-        else if (price === 400) driverStats[driverId].b400++;
-        else if (price === 450) driverStats[driverId].b450++;
+        if (price === 100) driverStats[driverId].birr_100++;
+        else if (price === 200) driverStats[driverId].birr_200++;
+        else if (price === 300) driverStats[driverId].birr_300++;
 
         dailyBreakdown[driverId][dateStr] = (dailyBreakdown[driverId][dateStr] || 0) + 1;
       }
@@ -1208,27 +1186,26 @@ app.get("/api/export/drivers-report", async (req, res) => {
       const s = driverStats[id];
       return [
         driverNameMap[id] || "Unknown",
-        s.b100.toString(), s.b150.toString(), s.b200.toString(), s.b250.toString(),
-        s.b300.toString(), s.b350.toString(), s.b400.toString(), s.b450.toString(),
+        s.birr_100.toString(),
+        s.birr_200.toString(),
+        s.birr_300.toString(),
         s.count.toString(),
         `${s.total_price} Br`,
-        (s.count / Math.max(1, days)).toFixed(2)
+        (s.count / days).toFixed(2)
       ];
     });
 
     // Calculate Grand Total for Summary Row
     if (summaryRows.length > 0) {
       const grand = Object.values(driverStats).reduce((acc, s) => {
-        acc.b100 += s.b100; acc.b150 += s.b150; acc.b200 += s.b200; acc.b250 += s.b250;
-        acc.b300 += s.b300; acc.b350 += s.b350; acc.b400 += s.b400; acc.b450 += s.b450;
+        acc.b1 += s.birr_100; acc.b2 += s.birr_200; acc.b3 += s.birr_300;
         acc.cnt += s.count; acc.tp += s.total_price;
         return acc;
-      }, { b100: 0, b150: 0, b200: 0, b250: 0, b300: 0, b350: 0, b400: 0, b450: 0, cnt: 0, tp: 0 });
+      }, { b1: 0, b2: 0, b3: 0, cnt: 0, tp: 0 });
 
       summaryRows.push([
-        "TOTAL", grand.b100.toString(), grand.b150.toString(), grand.b200.toString(), grand.b250.toString(),
-        grand.b300.toString(), grand.b350.toString(), grand.b400.toString(), grand.b450.toString(),
-        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / Math.max(1, days)).toFixed(2)
+        "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(),
+        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
       ]);
     }
 
@@ -1241,7 +1218,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
-    await generateComplexDriverPDF(res, label, summaryRows, breakdownData);
+    await generateComplexDriverPDF(res, days, summaryRows, breakdownData);
 
   } catch (err) {
     console.error("❌ Driver Report Error:", err);
@@ -1251,13 +1228,13 @@ app.get("/api/export/drivers-report", async (req, res) => {
 app.get("/api/export/customers-report", async (req, res) => {
   try {
     // 1. Fetch all deliveries
-    const { sinceDate, untilDate, label } = getFilterRange(req);
+    const deliveries = await ordersCol.find({}).toArray();
+
+    const senderCounts = {};
+    const receiverCounts = {};
 
     // 2. Aggregate counts per phone number
     deliveries.forEach((d) => {
-      const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate < sinceDate || tsDate > untilDate) return;
-
       const sender = d.sender_phone;
       const receiver = d.receiver_phone;
 
@@ -1324,8 +1301,7 @@ app.get("/api/export/customers-report", async (req, res) => {
       "Most Active Users Report",
       headers,
       rows,
-      "most_active_users",
-      { "Date Range": label }
+      "most_active_users"
     );
 
   } catch (err) {
@@ -1390,7 +1366,7 @@ app.get("/api/drivers", async (req, res) => {
 // 2. ADD NEW DRIVER
 app.post("/api/drivers/add", async (req, res) => {
   try {
-    const { name, phone, vehicle } = req.body;
+    const { name, phone, vehicle_plate, driver_type } = req.body;
 
     if (!name || !phone) {
       return res.status(400).json({ error: "Name and Phone are required" });
@@ -1399,7 +1375,8 @@ app.post("/api/drivers/add", async (req, res) => {
     const newDriver = {
       name,
       phone,
-      vehicle: vehicle || "N/A",
+      vehicle_plate: vehicle_plate || "N/A",
+      driver_type: driver_type || "official",
       createdAt: new Date()
     };
 
@@ -1414,7 +1391,7 @@ app.post("/api/drivers/add", async (req, res) => {
 app.put("/api/drivers/edit/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, phone, vehicle } = req.body;
+    const { name, phone, vehicle_plate, driver_type } = req.body;
 
     const result = await driversCol.updateOne(
       { _id: new ObjectId(id) },
@@ -1422,7 +1399,8 @@ app.put("/api/drivers/edit/:id", async (req, res) => {
         $set: {
           name,
           phone,
-          vehicle,
+          vehicle_plate,
+          driver_type,
           updatedAt: new Date()
         }
       }
@@ -1562,8 +1540,6 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
-
 
 
 
