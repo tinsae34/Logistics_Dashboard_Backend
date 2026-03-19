@@ -711,7 +711,6 @@ app.get("/api/analytics/detailed", async (req, res) => {
       totalUsers: 0,
       totalMoney: 0,
       birrCounts: { 100: 0, 150: 0, 200: 0, 250: 0, 300: 0, 350: 0, 400: 0, 450: 0 },
-      hourlyCounts: {}, // New: For 'Today' live chart
       customerStats: []
     };
 
@@ -731,12 +730,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
       const price = parseInt(d.price) || 0;
       const dType = (d.delivery_type || "payable").toLowerCase();
 
-      // 1. Daily & Hourly Volume
+      // 1. Daily Volume
       const day = ts.toISOString().split("T")[0];
       stats.dailyCounts[day] = (stats.dailyCounts[day] || 0) + 1;
-
-      const hour = ts.getHours();
-      stats.hourlyCounts[hour] = (stats.hourlyCounts[hour] || 0) + 1;
 
       // 2. Status Counts
       if (stats.statusCounts.hasOwnProperty(status)) stats.statusCounts[status]++;
@@ -845,14 +841,14 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   doc.end();
 };
 
-const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownData) => {
+const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
   doc.pipe(res);
 
   // Section 1: Summary Title
-  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (${rangeLabel})`);
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
   doc.moveDown();
 
   // Summary Table
@@ -887,7 +883,7 @@ const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownD
 
   doc.end();
 };
-const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, drivers, locations) => {
+const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
   const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
@@ -899,7 +895,7 @@ const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, dr
   res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
   doc.pipe(res);
 
-  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (${rangeLabel})`, { align: 'center' });
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
   doc.moveDown();
 
   // Updated safeTable to accept column widths
@@ -1611,7 +1607,6 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
 
 
 
