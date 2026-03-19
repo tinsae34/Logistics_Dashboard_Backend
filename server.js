@@ -684,13 +684,20 @@ app.post("/api/send_customer_sms", async (req, res) => {
 
 app.get("/api/analytics/detailed", async (req, res) => {
   try {
-    // 1. Get the 'days' range from query (defaults to 30)
-    const days = parseInt(req.query.days) || 30;
+    // 1. Determine Date Range
+    const { startDate, endDate } = req.query;
+    let sinceDate, untilDate;
 
-    const now = new Date();
-    const sinceDate = new Date(now.getTime() - (days * 24 * 60 * 60 * 1000));
+    if (startDate && endDate) {
+      sinceDate = new Date(startDate);
+      untilDate = new Date(endDate);
+    } else {
+      const days = parseInt(req.query.days) || 30;
+      untilDate = new Date();
+      sinceDate = new Date(untilDate.getTime() - (days * 24 * 60 * 60 * 1000));
+    }
 
-    // 2. Fetch all data (or optimize with .find({ timestamp: { $gte: sinceDate } }))
+    // 2. Fetch all data
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
 
@@ -702,11 +709,11 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const stats = {
       dailyCounts: {},
       statusCounts: { successful: 0, unsuccessful: 0, pending: 0 },
-      typeCounts: { payable: 0, free: 0 }, // Added for Payable vs Free chart
+      typeCounts: { payable: 0, free: 0 },
       driverPerformance: {},
       totalUsers: 0,
       totalMoney: 0,
-      birrCounts: { 100: 0, 200: 0, 300: 0 },
+      birrCounts: { 100: 0, 150: 0, 200: 0, 250: 0, 300: 0, 350: 0, 400: 0, 450: 0 },
       customerStats: []
     };
 
@@ -720,7 +727,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       if (!(ts instanceof Date) || isNaN(ts)) return;
 
       // --- Time Range Filter ---
-      if (ts < sinceDate) return;
+      if (ts < sinceDate || (untilDate && ts > untilDate)) return;
 
       const status = (d.status || "pending").toLowerCase();
       const price = parseInt(d.price) || 0;
@@ -740,7 +747,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       // 4. Revenue Logic
       if (status === "successful") {
         stats.totalMoney += price;
-        if ([100, 200, 300].includes(price)) stats.birrCounts[price]++;
+        if (stats.birrCounts.hasOwnProperty(price)) stats.birrCounts[price]++;
       }
 
       // 5. Customer Aggregation
@@ -786,6 +793,25 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
 
 /* ---------------- HELPERS & EXPORT LOGIC ---------------- */
+
+const getFilterDateRange = (query) => {
+  const { startDate, endDate, days } = query;
+  if (startDate && endDate) {
+    return {
+      since: new Date(startDate),
+      until: new Date(endDate),
+      label: `${new Date(startDate).toLocaleDateString()} - ${new Date(endDate).toLocaleDateString()}`
+    };
+  }
+  const d = parseInt(days) || 30;
+  const now = new Date();
+  return {
+    since: new Date(now.getTime() - (d * 24 * 60 * 60 * 1000)),
+    until: now,
+    label: `Last ${d} Days`,
+    daysCount: d
+  };
+};
 
 const getFilterDate = (days) => {
   const now = new Date();
@@ -849,11 +875,11 @@ const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) =
 
   // Summary Table
   await doc.table({
-    headers: ["Driver", "100 Br", "200 Br", "300 Br", "Total", "Price", "Avg/Day"],
+    headers: ["Driver", "100", "150", "200", "250", "300", "350", "400", "450", "Total", "Price", "Avg/Day"],
     rows: summaryRows
   }, {
-    prepareHeader: () => doc.fontSize(9).font("Helvetica-Bold"),
-    prepareRow: (row) => doc.fontSize(8).font(row[0] === "TOTAL" ? "Helvetica-Bold" : "Helvetica")
+    prepareHeader: () => doc.fontSize(8).font("Helvetica-Bold"),
+    prepareRow: (row) => doc.fontSize(7).font(row[0] === "TOTAL" ? "Helvetica-Bold" : "Helvetica")
   });
 
   doc.addPage();
@@ -965,9 +991,7 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
 // 1. MASTER REPORT
 app.get("/api/export/master-report", async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 30;
-    const sinceDate = getFilterDate(days);
-
+    const { since, until, label, daysCount } = getFilterDateRange(req.query);
     const deliveries = await ordersCol.find({}).toArray();
     const driversData = await driversCol.find({}).toArray();
 
@@ -982,7 +1006,7 @@ app.get("/api/export/master-report", async (req, res) => {
 
     deliveries.forEach(d => {
       const tsDate = parseTimestamp(d.timestamp);
-      if (tsDate >= sinceDate) {
+      if (tsDate >= since && tsDate <= until) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
@@ -1028,7 +1052,7 @@ app.get("/api/export/master-report", async (req, res) => {
         return [String(loc), String(count), perc];
       });
 
-    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
+    await generateMasterRegistrationPDF(res, daysCount || label, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
     console.error("❌ Master PDF Route Error:", err);
@@ -1038,17 +1062,15 @@ app.get("/api/export/master-report", async (req, res) => {
 
 app.get("/api/export/daily-report", async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 30;
-    const sinceDate = getFilterDate(days);
+    const { since, until, label, daysCount } = getFilterDateRange(req.query);
     const orders = await ordersCol.find({}).toArray();
 
-    // 1. Initialize logic matching your Python 'defaultdict'
     const dailyStats = {};
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
       const tsDate = parseTimestamp(o.timestamp);
-      if (tsDate >= sinceDate) {
+      if (tsDate >= since && tsDate <= until) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
         const price = parseInt(o.price) || 0;
@@ -1056,7 +1078,8 @@ app.get("/api/export/daily-report", async (req, res) => {
         if (!dailyStats[day]) {
           dailyStats[day] = {
             successful: 0, unsuccessful: 0,
-            birr_100: 0, birr_200: 0, birr_300: 0,
+            birr_100: 0, birr_150: 0, birr_200: 0, birr_250: 0,
+            birr_300: 0, birr_350: 0, birr_400: 0, birr_450: 0,
             total_price: 0
           };
         }
@@ -1066,16 +1089,15 @@ app.get("/api/export/daily-report", async (req, res) => {
           dailyStats[day].total_price += price;
           totalMoneyThisPeriod += price;
 
-          if (price === 100) dailyStats[day].birr_100 += 1;
-          else if (price === 200) dailyStats[day].birr_200 += 1;
-          else if (price === 300) dailyStats[day].birr_300 += 1;
+          if (dailyStats[day].hasOwnProperty(`birr_${price}`)) {
+            dailyStats[day][`birr_${price}`] += 1;
+          }
         } else if (status === "unsuccessful") {
           dailyStats[day].unsuccessful += 1;
         }
       }
     });
 
-    // 2. Sort days and prepare table rows
     const sortedDays = Object.keys(dailyStats).sort();
     const rows = sortedDays.map(day => {
       const s = dailyStats[day];
@@ -1083,52 +1105,49 @@ app.get("/api/export/daily-report", async (req, res) => {
         day,
         s.successful.toString(),
         s.unsuccessful.toString(),
-        s.birr_100.toString(),
-        s.birr_200.toString(),
-        s.birr_300.toString(),
+        s.birr_100.toString(), s.birr_150.toString(), s.birr_200.toString(), s.birr_250.toString(),
+        s.birr_300.toString(), s.birr_350.toString(), s.birr_400.toString(), s.birr_450.toString(),
         (s.successful + s.unsuccessful).toString(),
         `${s.total_price} Br`
       ];
     });
 
-    // 3. Calculate the "TOTAL" row (Python logic: Accurate TOTAL row calculation)
     const totals = sortedDays.reduce((acc, day) => {
       const s = dailyStats[day];
       acc.s += s.successful;
       acc.u += s.unsuccessful;
-      acc.b1 += s.birr_100;
-      acc.b2 += s.birr_200;
-      acc.b3 += s.birr_300;
+      acc.b100 += s.birr_100; acc.b150 += s.birr_150; acc.b200 += s.birr_200; acc.b250 += s.birr_250;
+      acc.b300 += s.birr_300; acc.b350 += s.birr_350; acc.b400 += s.birr_400; acc.b450 += s.birr_450;
       acc.tp += s.total_price;
       return acc;
-    }, { s: 0, u: 0, b1: 0, b2: 0, b3: 0, tp: 0 });
+    }, { s: 0, u: 0, b100: 0, b150: 0, b200: 0, b250: 0, b300: 0, b350: 0, b400: 0, b450: 0, tp: 0 });
 
     rows.push([
       "TOTAL",
       totals.s.toString(),
       totals.u.toString(),
-      totals.b1.toString(),
-      totals.b2.toString(),
-      totals.b3.toString(),
+      totals.b100.toString(), totals.b150.toString(), totals.b200.toString(), totals.b250.toString(),
+      totals.b300.toString(), totals.b350.toString(), totals.b400.toString(), totals.b450.toString(),
       (totals.s + totals.u).toString(),
       `${totals.tp} Br`
     ]);
 
-    // 4. Define Summary Section matching Python p.drawString
     const summaryData = {
       "Total Money This Period": `${totalMoneyThisPeriod} Br`,
-      "Report Range": `Last ${days} Days`,
+      "Report Range": label,
       "Total Successful": totals.s
     };
 
-    const headers = ["Date", "✔️", "❌", "100 Br", "200 Br", "300 Br", "Total", "Total Price"];
+    const headers = [
+      "Date", "✔️", "❌", "100", "150", "200", "250", "300", "350", "400", "450", "Total", "Total Price"
+    ];
 
     await generatePDF(
       res,
       "Daily Registrations Report",
       headers,
       rows,
-      `Daily_Report_${days}d`,
+      `Daily_Report_${daysCount || 'custom'}`,
       summaryData
     );
 
@@ -1141,14 +1160,11 @@ app.get("/api/export/daily-report", async (req, res) => {
 
 app.get("/api/export/drivers-report", async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 30;
-    const sinceDate = getFilterDate(days);
+    const { since, until, label, daysCount } = getFilterDateRange(req.query);
 
-    // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
     const drivers = await driversCol.find({}).toArray();
 
-    // Map driver IDs to names for quick lookup
     const driverNameMap = {};
     drivers.forEach(d => {
       if (d._id) driverNameMap[d._id.toString()] = d.name || "Unnamed";
@@ -1161,64 +1177,65 @@ app.get("/api/export/drivers-report", async (req, res) => {
       const tsDate = parseTimestamp(o.timestamp);
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
-      // Filter: Within date range AND successful status AND has a driver
-      if (tsDate >= sinceDate && (o.status || "").toLowerCase() === "successful" && driverId) {
+      if (tsDate >= since && tsDate <= until && (o.status || "").toLowerCase() === "successful" && driverId) {
         const price = parseInt(o.price) || 0;
         const dateStr = tsDate.toISOString().split('T')[0];
 
         if (!driverStats[driverId]) {
-          driverStats[driverId] = { count: 0, total_price: 0, birr_100: 0, birr_200: 0, birr_300: 0 };
+          driverStats[driverId] = {
+            count: 0, total_price: 0,
+            birr_100: 0, birr_150: 0, birr_200: 0, birr_250: 0,
+            birr_300: 0, birr_350: 0, birr_400: 0, birr_450: 0
+          };
           dailyBreakdown[driverId] = {};
         }
 
-        driverStats[driverId].count++;
-        driverStats[driverId].total_price += price;
-        if (price === 100) driverStats[driverId].birr_100++;
-        else if (price === 200) driverStats[driverId].birr_200++;
-        else if (price === 300) driverStats[driverId].birr_300++;
+        const s = driverStats[driverId];
+        s.count++;
+        s.total_price += price;
+        if (s.hasOwnProperty(`birr_${price}`)) s[`birr_${price}`]++;
 
         dailyBreakdown[driverId][dateStr] = (dailyBreakdown[driverId][dateStr] || 0) + 1;
       }
     });
 
-    // Prepare Summary Table Rows
     const summaryRows = Object.keys(driverStats).map(id => {
       const s = driverStats[id];
       return [
         driverNameMap[id] || "Unknown",
-        s.birr_100.toString(),
-        s.birr_200.toString(),
-        s.birr_300.toString(),
+        s.birr_100.toString(), s.birr_150.toString(), s.birr_200.toString(), s.birr_250.toString(),
+        s.birr_300.toString(), s.birr_350.toString(), s.birr_400.toString(), s.birr_450.toString(),
         s.count.toString(),
         `${s.total_price} Br`,
-        (s.count / days).toFixed(2)
+        (s.count / (daysCount || 1)).toFixed(2)
       ];
     });
 
-    // Calculate Grand Total for Summary Row
     if (summaryRows.length > 0) {
       const grand = Object.values(driverStats).reduce((acc, s) => {
-        acc.b1 += s.birr_100; acc.b2 += s.birr_200; acc.b3 += s.birr_300;
+        acc.b100 += s.birr_100; acc.b150 += s.birr_150; acc.b200 += s.birr_200; acc.b250 += s.birr_250;
+        acc.b300 += s.birr_300; acc.b350 += s.birr_350; acc.b400 += s.birr_400; acc.b450 += s.birr_450;
         acc.cnt += s.count; acc.tp += s.total_price;
         return acc;
-      }, { b1: 0, b2: 0, b3: 0, cnt: 0, tp: 0 });
+      }, { b100: 0, b150: 0, b200: 0, b250: 0, b300: 0, b350: 0, b400: 0, b450: 0, cnt: 0, tp: 0 });
 
       summaryRows.push([
-        "TOTAL", grand.b1.toString(), grand.b2.toString(), grand.b3.toString(),
-        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / days).toFixed(2)
+        "TOTAL",
+        grand.b100.toString(), grand.b150.toString(), grand.b200.toString(), grand.b250.toString(),
+        grand.b300.toString(), grand.b350.toString(), grand.b400.toString(), grand.b450.toString(),
+        grand.cnt.toString(), `${grand.tp} Br`, (grand.cnt / (daysCount || 1)).toFixed(2)
       ]);
     }
 
-    // Prepare Daily Breakdown Sections
     const breakdownData = Object.keys(dailyBreakdown).map(id => {
       const dates = Object.entries(dailyBreakdown[id])
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([date, count]) => [date, count.toString()]);
-
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
-    await generateComplexDriverPDF(res, days, summaryRows, breakdownData);
+    // Note: We might need to adjust column sizes in generateComplexDriverPDF to fit more columns
+    await generateComplexDriverPDF(res, daysCount || label, summaryRows, breakdownData);
 
   } catch (err) {
     console.error("❌ Driver Report Error:", err);
@@ -1227,14 +1244,16 @@ app.get("/api/export/drivers-report", async (req, res) => {
 });
 app.get("/api/export/customers-report", async (req, res) => {
   try {
-    // 1. Fetch all deliveries
+    const { since, until } = getFilterDateRange(req.query);
     const deliveries = await ordersCol.find({}).toArray();
 
     const senderCounts = {};
     const receiverCounts = {};
 
-    // 2. Aggregate counts per phone number
     deliveries.forEach((d) => {
+      const tsDate = parseTimestamp(d.timestamp);
+      if (since && until && (tsDate < since || tsDate > until)) return;
+
       const sender = d.sender_phone;
       const receiver = d.receiver_phone;
 
@@ -1540,7 +1559,6 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
 
 
 
