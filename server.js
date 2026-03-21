@@ -904,7 +904,7 @@ const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) =
 
   doc.end();
 };
-const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
+const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, drivers, locations) => {
   const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
@@ -916,7 +916,7 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
   res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
   doc.pipe(res);
 
-  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (${rangeLabel})`, { align: 'center' });
   doc.moveDown();
 
   // Updated safeTable to accept column widths
@@ -1015,7 +1015,10 @@ app.get("/api/export/master-report", async (req, res) => {
     const birrCounts = { 100: 0, 150: 0, 200: 0, 250: 0, 300: 0, 350: 0, 400: 0, 450: 0 };
 
     deliveries.forEach(d => {
-      const tsDate = parseTimestamp(d.timestamp);
+      // Resolve timestamp with createdAt fallback (same logic as analytics endpoint)
+      const tsRaw = d.timestamp || d.createdAt;
+      const tsDate = parseTimestamp(tsRaw);
+      if (!tsDate || isNaN(tsDate.getTime())) return;
       if (tsDate >= sinceDate && tsDate <= endDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
@@ -1032,11 +1035,11 @@ app.get("/api/export/master-report", async (req, res) => {
         if (dId) {
           if (!driverSuccess[dId]) driverSuccess[dId] = { total: 0, successful: 0 };
           driverSuccess[dId].total++;
-          if (d.status === "successful") driverSuccess[dId].successful++;
+          if ((d.status || "").toLowerCase() === "successful") driverSuccess[dId].successful++;
         }
 
-        // Add Birr Counts logic
-        if (d.status === "successful") {
+        // Birr Counts: successful only
+        if ((d.status || "").toLowerCase() === "successful") {
           const price = parseInt(d.price);
           if (birrCounts.hasOwnProperty(price)) birrCounts[price]++;
         }
@@ -1076,7 +1079,8 @@ app.get("/api/export/master-report", async (req, res) => {
         return [String(loc), String(count), perc];
       });
 
-    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
+    const rangeLabel = req.query.startDate ? `${sinceDate.toLocaleDateString()} - ${endDate.toLocaleDateString()}` : `Last ${days || 30} Days`;
+    await generateMasterRegistrationPDF(res, rangeLabel, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
     console.error("❌ Master PDF Route Error:", err);
@@ -1104,7 +1108,9 @@ app.get("/api/export/daily-report", async (req, res) => {
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
-      const tsDate = parseTimestamp(o.timestamp);
+      const tsRaw = o.timestamp || o.createdAt;
+      const tsDate = parseTimestamp(tsRaw);
+      if (!tsDate || isNaN(tsDate.getTime())) return;
       if (tsDate >= sinceDate && tsDate <= endDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
@@ -1233,7 +1239,9 @@ app.get("/api/export/drivers-report", async (req, res) => {
     const dailyBreakdown = {};
 
     orders.forEach(o => {
-      const tsDate = parseTimestamp(o.timestamp);
+      const tsRaw = o.timestamp || o.createdAt;
+      const tsDate = parseTimestamp(tsRaw);
+      if (!tsDate || isNaN(tsDate.getTime())) return;
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
       // Filter: Within date range AND successful status AND has a driver
