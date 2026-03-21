@@ -719,8 +719,16 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const uniqueSenders = new Set();
 
     deliveries.forEach((d) => {
-      let ts = d.timestamp;
-      if (typeof ts === 'string') ts = new Date(ts.replace(/-/g, "/"));
+      // Use createdAt (a real Date object) for reliable filtering.
+      // Fall back to parsing the timestamp string if createdAt is missing.
+      let ts = d.createdAt ? new Date(d.createdAt) : null;
+      if (!ts || isNaN(ts)) {
+        // fallback: parse timestamp string treating it as UTC (same convention as createdAt)
+        const raw = d.timestamp;
+        if (typeof raw === 'string') {
+          ts = new Date(raw.replace(' ', 'T') + 'Z');
+        }
+      }
       if (!(ts instanceof Date) || isNaN(ts)) return;
 
       // --- Time Range Filter ---
@@ -730,7 +738,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
       const price = parseInt(d.price) || 0;
       const dType = (d.delivery_type || "payable").toLowerCase();
 
-      // 1. Daily Volume
+      // 1. Daily Volume — extract date from createdAt
       const day = ts.toISOString().split("T")[0];
       stats.dailyCounts[day] = (stats.dailyCounts[day] || 0) + 1;
 
@@ -799,7 +807,13 @@ const getFilterDate = (days) => {
 const parseTimestamp = (ts) => {
   if (!ts) return new Date(0);
   if (ts instanceof Date) return ts;
-  if (typeof ts === 'string') return new Date(ts.replace(/-/g, "/"));
+  // If it's a MongoDB date object { $date: '...' }, unwrap it
+  if (typeof ts === 'object' && ts.$date) return new Date(ts.$date);
+  if (typeof ts === 'string') {
+    // Treat the string as UTC (EAT local time stored with Z convention)
+    // e.g. "2026-03-21 11:45:03" → "2026-03-21T11:45:03Z"
+    return new Date(ts.replace(' ', 'T') + 'Z');
+  }
   return new Date(ts);
 };
 
@@ -994,7 +1008,7 @@ app.get("/api/export/master-report", async (req, res) => {
     const birrCounts = { 100: 0, 150: 0, 200: 0, 250: 0, 300: 0, 350: 0, 400: 0, 450: 0 };
 
     deliveries.forEach(d => {
-      const tsDate = parseTimestamp(d.timestamp);
+      const tsDate = parseTimestamp(d.createdAt ?? d.timestamp);
       if (tsDate >= sinceDate && tsDate <= endDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
@@ -1083,7 +1097,7 @@ app.get("/api/export/daily-report", async (req, res) => {
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
-      const tsDate = parseTimestamp(o.timestamp);
+      const tsDate = parseTimestamp(o.createdAt ?? o.timestamp);
       if (tsDate >= sinceDate && tsDate <= endDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
@@ -1212,7 +1226,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
     const dailyBreakdown = {};
 
     orders.forEach(o => {
-      const tsDate = parseTimestamp(o.timestamp);
+      const tsDate = parseTimestamp(o.createdAt ?? o.timestamp);
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
       // Filter: Within date range AND successful status AND has a driver
