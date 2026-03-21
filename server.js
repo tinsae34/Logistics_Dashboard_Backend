@@ -862,14 +862,14 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   doc.end();
 };
 
-const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
+const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownData) => {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
   doc.pipe(res);
 
   // Section 1: Summary Title
-  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (${rangeLabel})`);
   doc.moveDown();
 
   // Summary Table
@@ -1313,8 +1313,10 @@ app.get("/api/export/drivers-report", async (req, res) => {
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
-    const daysVal = parseInt(req.query.days) || 30;
-    await generateComplexDriverPDF(res, daysVal, summaryRows, breakdownData);
+    const rangeLabel = req.query.startDate
+      ? `${sinceDate.toLocaleDateString()} - ${endDate.toLocaleDateString()}`
+      : `Last ${parseInt(req.query.days) || 30} Days`;
+    await generateComplexDriverPDF(res, rangeLabel, summaryRows, breakdownData);
 
   } catch (err) {
     console.error("❌ Driver Report Error:", err);
