@@ -756,8 +756,8 @@ app.get("/api/analytics/detailed", async (req, res) => {
       if (dType === "free") stats.typeCounts.free++;
       else stats.typeCounts.payable++;
 
-      // 4. Revenue Logic
-      if (status === "successful") {
+      // 4. Revenue Logic: Only count if NOT free delivery
+      if (status === "successful" && dType !== "free" && d.is_free_delivery !== true) {
         stats.totalMoney += price;
         if (stats.birrCounts.hasOwnProperty(price)) stats.birrCounts[price]++;
       }
@@ -1020,11 +1020,13 @@ app.get("/api/export/master-report", async (req, res) => {
       const tsDate = parseTimestamp(tsRaw);
       if (!tsDate || isNaN(tsDate.getTime())) return;
       if (tsDate >= sinceDate && tsDate <= endDate) {
+        const sType = (d.delivery_type || "unknown").toLowerCase();
+        if (sType === "free" || d.is_free_delivery === true) return; // Skip free orders
+
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
         dailyTrends[dateStr] = (dailyTrends[dateStr] || 0) + 1;
 
-        const sType = (d.delivery_type || "unknown").toLowerCase();
         if (serviceTypeCounts.hasOwnProperty(sType)) serviceTypeCounts[sType]++;
         else serviceTypeCounts.unknown++;
 
@@ -1108,6 +1110,9 @@ app.get("/api/export/daily-report", async (req, res) => {
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
+      const dType = (o.delivery_type || "payable").toLowerCase();
+      if (dType === "free" || o.is_free_delivery === true) return; // Skip free orders
+
       const tsRaw = o.timestamp || o.createdAt;
       const tsDate = parseTimestamp(tsRaw);
       if (!tsDate || isNaN(tsDate.getTime())) return;
@@ -1239,6 +1244,9 @@ app.get("/api/export/drivers-report", async (req, res) => {
     const dailyBreakdown = {};
 
     orders.forEach(o => {
+      const dType = (o.delivery_type || "payable").toLowerCase();
+      if (dType === "free" || o.is_free_delivery === true) return; // Skip free orders
+
       const tsRaw = o.timestamp || o.createdAt;
       const tsDate = parseTimestamp(tsRaw);
       if (!tsDate || isNaN(tsDate.getTime())) return;
