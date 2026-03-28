@@ -326,7 +326,7 @@ app.post("/api/drivers/register-token", async (req, res) => {
   }
 });
 
-// ✅ Sync status from Python Backend
+// Sync status from Python Backend
 app.post("/api/internal/driver-status-sync", async (req, res) => {
   try {
     const { driver_id, is_online } = req.body;
@@ -343,6 +343,28 @@ app.post("/api/internal/driver-status-sync", async (req, res) => {
 });
 
 
+// Sync NEW ORDER from Python Backend (Mini App)
+app.post("/api/internal/new_order_sync", async (req, res) => {
+  try {
+    const { order_id } = req.body;
+    const _id = safeObjectId(order_id);
+    if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+    const order = await ordersCol.findOne({ _id });
+    if (!order) return res.status(404).json({ error: "Order not found" });
+
+    const sanitized = { ...order, _id: order._id.toString() };
+    
+    // Broadcast to all dashboard clients (Front1)
+    io.emit("order_created", sanitized);
+    console.log(`🚀 Real-time broadcast for new order: ${order_id}`);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ New order sync error:", err);
+    res.status(500).json({ error: "Sync failed" });
+  }
+});
 // Drivers
 app.get("/api/drivers", async (_, res) => {
   const drivers = await driversCol.find({}).toArray();
