@@ -326,7 +326,7 @@ app.post("/api/drivers/register-token", async (req, res) => {
   }
 });
 
-// Sync status from Python Backend
+//Sync status from Python Backend(order sync)
 app.post("/api/internal/driver-status-sync", async (req, res) => {
   try {
     const { driver_id, is_online } = req.body;
@@ -343,7 +343,7 @@ app.post("/api/internal/driver-status-sync", async (req, res) => {
 });
 
 
-// Sync NEW ORDER from Python Backend (Mini App)
+//  Sync NEW ORDER from Python Backend (Mini App)
 app.post("/api/internal/new_order_sync", async (req, res) => {
   try {
     const { order_id } = req.body;
@@ -741,24 +741,9 @@ app.get("/api/analytics/detailed", async (req, res) => {
     const uniqueSenders = new Set();
 
     deliveries.forEach((d) => {
-      // Resolve timestamp from whichever field is available
-      let tsRaw = d.timestamp || d.createdAt;
-
-      // Handle { $date: "..." } objects (shouldn't normally arrive from driver, but just in case)
-      if (tsRaw && typeof tsRaw === 'object' && tsRaw.$date) tsRaw = tsRaw.$date;
-
-      let ts;
-      if (tsRaw instanceof Date) {
-        ts = tsRaw;
-      } else if (typeof tsRaw === 'string') {
-        // "2026-03-21 12:55:16" format — treat as UTC (matches how createdAt is stored)
-        const normalized = tsRaw.replace(' ', 'T');
-        ts = new Date(normalized.includes('Z') || normalized.includes('+') ? normalized : normalized + 'Z');
-      } else {
-        return; // skip if no valid timestamp
-      }
-
-      if (!(ts instanceof Date) || isNaN(ts.getTime())) return;
+      let ts = d.timestamp || d.createdAt;
+      if (typeof ts === 'string') ts = new Date(ts.replace(/-/g, "/"));
+      if (!(ts instanceof Date) || isNaN(ts)) return;  // Now covers both fields
 
       // --- Time Range Filter ---
       if (ts < sinceDate || ts > endDate) return;
@@ -835,14 +820,8 @@ const getFilterDate = (days) => {
 
 const parseTimestamp = (ts) => {
   if (!ts) return new Date(0);
-  // Handle { $date: "..." } wrapper
-  if (typeof ts === 'object' && ts.$date) return new Date(ts.$date);
   if (ts instanceof Date) return ts;
-  if (typeof ts === 'string') {
-    // Normalize "YYYY-MM-DD HH:MM:SS" -> "YYYY-MM-DDTHH:MM:SSZ" (treat as UTC)
-    const normalized = ts.replace(' ', 'T');
-    return new Date(normalized.includes('Z') || normalized.includes('+') ? normalized : normalized + 'Z');
-  }
+  if (typeof ts === 'string') return new Date(ts.replace(/-/g, "/"));
   return new Date(ts);
 };
 
@@ -884,14 +863,14 @@ const generatePDF = async (res, title, headers, rows, fileName, summaryData = nu
   doc.end();
 };
 
-const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownData) => {
+const generateComplexDriverPDF = async (res, days, summaryRows, breakdownData) => {
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename=driver_report.pdf`);
   doc.pipe(res);
 
   // Section 1: Summary Title
-  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (${rangeLabel})`);
+  doc.fontSize(16).font('Helvetica-Bold').text(`Successful Deliveries Report (Last ${days} Days)`);
   doc.moveDown();
 
   // Summary Table
@@ -926,7 +905,7 @@ const generateComplexDriverPDF = async (res, rangeLabel, summaryRows, breakdownD
 
   doc.end();
 };
-const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, drivers, locations) => {
+const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers, locations) => {
   const PDFDocument = require("pdfkit-table");
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
 
@@ -938,7 +917,7 @@ const generateMasterRegistrationPDF = async (res, rangeLabel, summary, daily, dr
   res.setHeader('Content-Disposition', `attachment; filename=Master_Report.pdf`);
   doc.pipe(res);
 
-  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (${rangeLabel})`, { align: 'center' });
+  doc.fontSize(18).font('Helvetica-Bold').text(`📋 Registration Analytics Report (Last ${days} Days)`, { align: 'center' });
   doc.moveDown();
 
   // Updated safeTable to accept column widths
@@ -1037,10 +1016,7 @@ app.get("/api/export/master-report", async (req, res) => {
     const birrCounts = { 100: 0, 150: 0, 200: 0, 250: 0, 300: 0, 350: 0, 400: 0, 450: 0 };
 
     deliveries.forEach(d => {
-      // Resolve timestamp with createdAt fallback (same logic as analytics endpoint)
-      const tsRaw = d.timestamp || d.createdAt;
-      const tsDate = parseTimestamp(tsRaw);
-      if (!tsDate || isNaN(tsDate.getTime())) return;
+      const tsDate = parseTimestamp(d.timestamp || d.createdAt);
       if (tsDate >= sinceDate && tsDate <= endDate) {
         totalRegistrations++;
         const dateStr = tsDate.toISOString().split('T')[0];
@@ -1057,11 +1033,11 @@ app.get("/api/export/master-report", async (req, res) => {
         if (dId) {
           if (!driverSuccess[dId]) driverSuccess[dId] = { total: 0, successful: 0 };
           driverSuccess[dId].total++;
-          if ((d.status || "").toLowerCase() === "successful") driverSuccess[dId].successful++;
+          if (d.status === "successful") driverSuccess[dId].successful++;
         }
 
-        // Birr Counts: successful only
-        if ((d.status || "").toLowerCase() === "successful") {
+        // Add Birr Counts logic
+        if (d.status === "successful") {
           const price = parseInt(d.price);
           if (birrCounts.hasOwnProperty(price)) birrCounts[price]++;
         }
@@ -1101,8 +1077,7 @@ app.get("/api/export/master-report", async (req, res) => {
         return [String(loc), String(count), perc];
       });
 
-    const rangeLabel = req.query.startDate ? `${sinceDate.toLocaleDateString()} - ${endDate.toLocaleDateString()}` : `Last ${days || 30} Days`;
-    await generateMasterRegistrationPDF(res, rangeLabel, summaryRows, dailyRows, driverRows, locationRows);
+    await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
     console.error("❌ Master PDF Route Error:", err);
@@ -1130,9 +1105,7 @@ app.get("/api/export/daily-report", async (req, res) => {
     let totalMoneyThisPeriod = 0;
 
     orders.forEach(o => {
-      const tsRaw = o.timestamp || o.createdAt;
-      const tsDate = parseTimestamp(tsRaw);
-      if (!tsDate || isNaN(tsDate.getTime())) return;
+      const tsDate = parseTimestamp(o.timestamp || o.createdAt);
       if (tsDate >= sinceDate && tsDate <= endDate) {
         const day = tsDate.toISOString().split('T')[0];
         const status = (o.status || "pending").toLowerCase();
@@ -1261,9 +1234,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
     const dailyBreakdown = {};
 
     orders.forEach(o => {
-      const tsRaw = o.timestamp || o.createdAt;
-      const tsDate = parseTimestamp(tsRaw);
-      if (!tsDate || isNaN(tsDate.getTime())) return;
+      const tsDate = parseTimestamp(o.timestamp || o.createdAt);
       const driverId = o.assigned_driver_id ? o.assigned_driver_id.toString() : null;
 
       // Filter: Within date range AND successful status AND has a driver
@@ -1335,10 +1306,8 @@ app.get("/api/export/drivers-report", async (req, res) => {
       return { driverName: driverNameMap[id] || "Unknown", rows: dates };
     });
 
-    const rangeLabel = req.query.startDate
-      ? `${sinceDate.toLocaleDateString()} - ${endDate.toLocaleDateString()}`
-      : `Last ${parseInt(req.query.days) || 30} Days`;
-    await generateComplexDriverPDF(res, rangeLabel, summaryRows, breakdownData);
+    const daysVal = parseInt(req.query.days) || 30;
+    await generateComplexDriverPDF(res, daysVal, summaryRows, breakdownData);
 
   } catch (err) {
     console.error("❌ Driver Report Error:", err);
@@ -1660,6 +1629,9 @@ app.post("/api/send_telegram", async (req, res) => {
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
+
+
+
 
 
 
