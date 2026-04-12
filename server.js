@@ -30,6 +30,7 @@ const DRIVERS_COL = process.env.DRIVERS_COL;
 const PORT = process.env.PORT || 5001;
 let ordersCol;
 let driversCol;
+let usersCol;
 
 
 const AFRO_TOKEN = process.env.AFRO_TOKEN;
@@ -82,6 +83,7 @@ async function initDb() {
   // Orders DB
   const ordersDB = client.db(ORDERS_DB);
   ordersCol = ordersDB.collection(ORDERS_COL);
+  usersCol = ordersDB.collection("users");
 
   // Drivers DB
   const driversDB = client.db(DRIVERS_DB);
@@ -375,6 +377,16 @@ app.get("/api/drivers", async (_, res) => {
 app.get("/api/deliveries", async (_, res) => {
   const docs = await ordersCol.find({}).sort({ timestamp: -1 }).toArray();
   res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
+});
+
+// Referrals
+app.get("/api/referrals", async (_, res) => {
+  try {
+    const docs = await usersCol.find({ referred_by: { $exists: true, $ne: null, $ne: "" } }).sort({ created_at: -1 }).toArray();
+    res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
+  } catch(err) {
+    res.status(500).json({ error: "Server error while fetching referrals" });
+  }
 });
 
 
