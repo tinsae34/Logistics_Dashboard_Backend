@@ -1,5 +1,3 @@
-
-// server.js
 const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
@@ -9,7 +7,7 @@ const axios = require("axios");
 const app = express();
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
-const serviceAccount = require("./firebase-key.json"); // Download from Firebase Console
+const serviceAccount = require("./firebase-key.json");
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
@@ -37,12 +35,12 @@ const AFRO_TOKEN = process.env.AFRO_TOKEN;
 const AFRO_SENDER_ID = process.env.AFRO_SENDER_ID;
 
 
-/* ---------------- HELPERS ---------------- */
+// HELPERS 
 const sendPushNotification = async (token, title, body, data = {}) => {
   if (!token) return;
   const message = {
     notification: { title, body },
-    data: data, // You can send the order_id here
+    data: data,
     token: token,
   };
 
@@ -75,24 +73,24 @@ const resolveOrderId = async (id) => {
 
 
 
-/* ---------------- DB INIT ---------------- */
+// DB INIT 
 async function initDb() {
   const client = new MongoClient(MONGO_URI);
   await client.connect();
 
-  // Orders DB
+
   const ordersDB = client.db(ORDERS_DB);
   ordersCol = ordersDB.collection(ORDERS_COL);
   usersCol = ordersDB.collection("users");
 
-  // Drivers DB
+
   const driversDB = client.db(DRIVERS_DB);
   driversCol = driversDB.collection(DRIVERS_COL);
 
-  console.log("✅ MongoDB connected (orders & drivers)");
+  console.log(" MongoDB connected (orders & drivers)");
 }
 
-/* ---------------- HELPERS (Moved outside to be accessible) ---------------- */
+// HELPERS 
 const broadcastUpdate = (order) => {
   io.emit("order_updated", {
     ...order,
@@ -107,15 +105,15 @@ const emitStatusUpdate = (order) => {
   });
 };
 
-/* ---------------- SOCKET ---------------- */
+// SOCKET 
 io.on("connection", async (socket) => {
-  console.log("🟢 Client connected:", socket.id);
+  console.log(" Client connected:", socket.id);
 
   // 1. Join Room for private messaging
   socket.on("join_driver", (driverId) => {
     if (!driverId) return;
     socket.join(driverId);
-    console.log(`🚗 Driver joined room: ${driverId}`);
+    console.log(` Driver joined room: ${driverId}`);
   });
 
   // 2. Handle New Order Broadcast
@@ -132,7 +130,7 @@ io.on("connection", async (socket) => {
         _id: saved._id.toString(),
       });
     } catch (err) {
-      console.error("❌ new_order broadcast failed:", err);
+      console.error(" new_order broadcast failed:", err);
     }
   });
 
@@ -159,7 +157,7 @@ io.on("connection", async (socket) => {
     }
   });
 
-  // 4. Assign Driver (The Unified Logic)
+  //4.Assign Driver 
   socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
     try {
       const orderObjectId = safeObjectId(order_id);
@@ -194,7 +192,7 @@ io.on("connection", async (socket) => {
       const doc = result.value || result;
       const updatedOrder = { ...doc, _id: doc._id.toString() };
 
-      // 🔥 NOTIFY PYTHON WORKER: (With Retry Logic)
+      // NOTIFY PYTHON WORKER
       if (driver_id) {
         const MAX_RETRIES = 3;
         let attempt = 0;
@@ -205,7 +203,7 @@ io.on("connection", async (socket) => {
             await axios.post("https://driverappserver-production.up.railway.app/api/internal/notify_driver", {
               driver_id: driver_id,
               delivery_id: updatedOrder._id
-            }, { timeout: 3000 }); // 3s timeout per attempt
+            }, { timeout: 3000 });
 
             console.log(`🚀 Python notified for Driver: ${driver_id}`);
             notified = true;
@@ -217,8 +215,7 @@ io.on("connection", async (socket) => {
         }
 
         if (!notified) {
-          console.error("❌ gave up notifying Python worker after 3 attempts");
-          // Fallback: Send FCM directly from Node if Python fails
+          console.error("gave up notifying Python worker after 3 attempts");
           if (driver.fcm_token) {
             sendPushNotification(
               driver.fcm_token,
@@ -230,7 +227,7 @@ io.on("connection", async (socket) => {
         }
       }
 
-      // Existing broadcasts
+
       io.emit("order_updated", updatedOrder);
       emitStatusUpdate(updatedOrder);
       // Notify the specific driver room
@@ -278,11 +275,11 @@ io.on("connection", async (socket) => {
 
   // 6. Handle Disconnect
   socket.on("disconnect", () => {
-    console.log("🔴 Client disconnected:", socket.id);
+    console.log(" Client disconnected:", socket.id);
   });
 });
-/* ---------------- API ---------------- */
-// ✅ NEW: Receive updates from Python Worker
+// API 
+// Receive updates from Python Worker
 app.post("/api/status-sync", async (req, res) => {
   try {
     const { order_id, status, driver_id } = req.body;
@@ -299,7 +296,7 @@ app.post("/api/status-sync", async (req, res) => {
     const updatedDoc = result.value || result;
     const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
 
-    // 🔥 This updates the Dashboard UI in real-time
+    //This updates the Dashboard UI in real-time
     io.emit("order_updated", sanitized);
     emitStatusUpdate(sanitized);
 
@@ -325,6 +322,74 @@ app.post("/api/drivers/register-token", async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// WALLET SYSTEM
+// Add/Update Driver Wallet Balance
+app.post("/api/drivers/wallet/update", async (req, res) => {
+  try {
+    const { driver_id, amount } = req.body;
+    const _id = safeObjectId(driver_id);
+    const topupAmount = parseFloat(amount);
+
+    if (!_id || isNaN(topupAmount)) {
+      return res.status(400).json({ error: "Invalid driver ID or amount" });
+    }
+
+    // Use $inc for atomic update, or $set if initializing
+    const result = await driversCol.findOneAndUpdate(
+      { _id },
+      { $inc: { balance: topupAmount } },
+      { returnDocument: "after", upsert: true }
+    );
+
+    const updatedDriver = result.value || result;
+    const sanitizedBalance = updatedDriver.balance || 0;
+
+    // Broadcast update to all dashboard clients and the specific driver app
+    const updatePayload = {
+      driver_id: _id.toString(),
+      balance: sanitizedBalance,
+      updated_at: new Date()
+    };
+
+    io.emit("wallet_updated", updatePayload);
+    // Also notify the specific driver room
+    io.to(_id.toString()).emit("wallet_updated", updatePayload);
+
+    // SYNC TO PYTHON BACKEND (For Driver App Socket emission)
+    try {
+      await axios.post("https://driverappserver-production.up.railway.app/api/internal/wallet_update", {
+        driver_id: _id.toString(),
+        balance: sanitizedBalance
+      }, { timeout: 3000 });
+      console.log(`🚀 Python notified for Wallet Update: ${_id}`);
+    } catch (err) {
+      console.error("⚠️ Failed to notify Python worker for wallet update:", err.message);
+    }
+
+    console.log(`💰 Wallet updated for Driver ${_id}: +${topupAmount} (Total: ${sanitizedBalance})`);
+
+    res.json({ success: true, balance: sanitizedBalance });
+  } catch (err) {
+    console.error("❌ Wallet update error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Get Driver Wallet Balance
+app.get("/api/drivers/wallet/balance/:id", async (req, res) => {
+  try {
+    const _id = safeObjectId(req.params.id);
+    if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+    const driver = await driversCol.findOne({ _id }, { projection: { balance: 1, name: 1 } });
+    if (!driver) return res.status(404).json({ error: "Driver not found" });
+
+    res.json({ balance: driver.balance || 0 });
+  } catch (err) {
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -356,7 +421,7 @@ app.post("/api/internal/new_order_sync", async (req, res) => {
     if (!order) return res.status(404).json({ error: "Order not found" });
 
     const sanitized = { ...order, _id: order._id.toString() };
-    
+
     // Broadcast to all dashboard clients (Front1)
     io.emit("order_created", sanitized);
     console.log(`🚀 Real-time broadcast for new order: ${order_id}`);
@@ -384,7 +449,7 @@ app.get("/api/referrals", async (_, res) => {
   try {
     const docs = await usersCol.find({ referred_by: { $exists: true, $ne: null, $ne: "" } }).sort({ created_at: -1 }).toArray();
     res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
-  } catch(err) {
+  } catch (err) {
     res.status(500).json({ error: "Server error while fetching referrals" });
   }
 });
@@ -434,15 +499,15 @@ app.post("/api/assign_driver/:id", async (req, res) => {
     const updatedOrder = await ordersCol.findOne({ _id: orderObjectId });
     updatedOrder._id = updatedOrder._id.toString();
 
-    // 🔥 Broadcast to all dashboards
+    //Broadcast to all dashboards
     io.emit("order_updated", updatedOrder);
 
-    // 🔔 Notify the assigned driver only
+    // Notify the assigned driver only
     io.to(driverId).emit("driver_assigned", { order_id: updatedOrder._id });
 
     return res.json({ success: true, order: updatedOrder });
   } catch (err) {
-    console.error("❌ assign_driver API error:", err);
+    console.error(" assign_driver API error:", err);
     return res.status(500).json({ error: "Server error" });
   }
 });
@@ -472,7 +537,7 @@ app.post("/api/update_delivery_status/:id", async (req, res) => {
     const order = result.value || result;
     const sanitizedOrder = { ...order, _id: order._id.toString() };
 
-    // 🔥 Use both emits for backward and forward compatibility
+    // Use both emits for backward and forward compatibility
     io.emit("order_updated", sanitizedOrder);
     emitStatusUpdate(sanitizedOrder);
 
@@ -500,13 +565,13 @@ app.post("/api/update_delivery_field/:id", async (req, res) => {
       normalizedValue = Number.isNaN(parsed) ? value : parsed;
     }
 
-    // 1️⃣ Update
+    // Update
     await ordersCol.updateOne(
       { _id },
       { $set: { [field]: normalizedValue } }
     );
 
-    // 2️⃣ Fetch fresh document (Flask-style safety)
+    // Fetch fresh document 
     const updated = await ordersCol.findOne({ _id });
 
     if (!updated)
@@ -559,7 +624,7 @@ app.post("/api/create_delivery", async (req, res) => {
       price
     } = req.body;
 
-    // 1. Generate current time for Addis Ababa
+    //Generate current time for Addis Ababa
     const now = new Date();
     const formatter = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Africa/Addis_Ababa",
@@ -576,12 +641,12 @@ app.post("/api/create_delivery", async (req, res) => {
     const d = {};
     parts.forEach(({ type, value }) => { d[type] = value; });
 
-    // 2. Create the exact string format: 2026-01-05 08:48:36
+    //Create the exact string format: 2026-01-05 08:48:36
     const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`;
 
-    // 3. ✅ FIX: Force createdAt to be a Date object that matches local time
-    // Constructing a new Date using the local parts ensures the DB object
-    // aligns with your timestamp string for sorting and analytics.
+    //FIX: Force createdAt to be a Date object that matches local time
+    //Constructing a new Date using the local parts ensures the DB object
+    //aligns with your timestamp string for sorting and analytics.
     const localDateStr = `${d.year}-${d.month}-${d.day}T${d.hour}:${d.minute}:${d.second}.000Z`;
     const createdAtLocal = new Date(localDateStr);
 
@@ -639,7 +704,7 @@ async function sendSms(phoneNumber, message) {
     if (res.status === 200 && res.data.acknowledge === "success") return true;
     return false;
   } catch (err) {
-    console.error("❌ SMS send failed:", err.response?.data || err.message);
+    console.error(" SMS send failed:", err.response?.data || err.message);
     return false;
   }
 }
@@ -668,14 +733,14 @@ app.post("/api/send_driver_sms", async (req, res) => {
     const quantity = delivery.quantity || 1;
 
     const messageDriver =
-      `🚚 New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\n Quantity: ${quantity}\n Payment Collect from: ${collectFrom}`;
+      `New Delivery Order\nPickup (Sender): ${pickup} (${senderPhone})\nDrop (Receiver): ${dropoff} (${receiverPhone})\nItems: ${item} (${price})\n Quantity: ${quantity}\n Payment Collect from: ${collectFrom}`;
 
     const sent = await sendSms(driver.phone, messageDriver);
     if (!sent) throw new Error("AfroMessage failed");
 
     res.json({ success: true, message: "Driver notified successfully" });
   } catch (err) {
-    console.error("❌ Error sending Driver SMS:", err);
+    console.error(" Error sending Driver SMS:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -702,14 +767,14 @@ app.post("/api/send_customer_sms", async (req, res) => {
     const quantity = delivery.quantity || 1;
 
     const messageCustomer =
-      `📦 New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver ? driver.name : "N/A"} - ${driver ? driver.phone : "N/A"} (${driver ? driver.vehicle_plate : "N/A"})\nTolo Delivery`;
+      `New Delivery Order / አዲስ ትዕዛዝ\nLocation: ${pickup} to ${dropoff}\nItems: ${item} (${price})\n Quantity: ${quantity}\n Driver: ${driver ? driver.name : "N/A"} - ${driver ? driver.phone : "N/A"} (${driver ? driver.vehicle_plate : "N/A"})\nTolo Delivery`;
 
     if (senderPhone && senderPhone !== "N/A") await sendSms(senderPhone, messageCustomer);
     if (receiverPhone && receiverPhone !== "N/A") await sendSms(receiverPhone, messageCustomer);
 
     res.json({ success: true, message: "Customer notified successfully" });
   } catch (err) {
-    console.error("❌ Error sending Customer SMS:", err);
+    console.error(" Error sending Customer SMS:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -823,7 +888,7 @@ app.get("/api/analytics/detailed", async (req, res) => {
 
 
 
-/* ---------------- HELPERS & EXPORT LOGIC ---------------- */
+// HELPERS & EXPORT LOGIC 
 
 const getFilterDate = (days) => {
   const now = new Date();
@@ -970,17 +1035,17 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
 
   try {
     // 1. Summary: 2 columns
-    await safeTable("🔹 Overall Summary", ["Metric", "Count"], summary, [300, 100]);
+    await safeTable("Overall Summary", ["Metric", "Count"], summary, [300, 100]);
 
     // 2. Daily: 2 columns
-    await safeTable("📅 Daily Registration Trends", ["Date", "Registrations"], daily, [250, 150]);
+    await safeTable("Daily Registration Trends", ["Date", "Registrations"], daily, [250, 150]);
 
     if (doc.y > 500) doc.addPage();
 
     // 3. Driver Performance: 4 columns (This was crashing)
     // Total width should be around 500 for A4 with 40 margins
     await safeTable(
-      "🧑‍✈️ Driver Performance",
+      "Driver Performance",
       ["Driver", "Total", "Successful", "Rate"],
       drivers,
       [200, 100, 100, 100]
@@ -988,7 +1053,7 @@ const generateMasterRegistrationPDF = async (res, days, summary, daily, drivers,
 
     // 4. Location Analysis: 3 columns (This was crashing)
     await safeTable(
-      "📍 Location Analysis (Top 20)",
+      "Location Analysis (Top 20)",
       ["Location", "Registrations", "Percentage"],
       locations.slice(0, 20),
       [250, 125, 125]
@@ -1092,7 +1157,7 @@ app.get("/api/export/master-report", async (req, res) => {
     await generateMasterRegistrationPDF(res, days, summaryRows, dailyRows, driverRows, locationRows);
 
   } catch (err) {
-    console.error("❌ Master PDF Route Error:", err);
+    console.error(" Master PDF Route Error:", err);
     if (!res.headersSent) res.status(500).send("Error generating master report");
   }
 });
@@ -1232,7 +1297,6 @@ app.get("/api/export/drivers-report", async (req, res) => {
       endDate = new Date();
     }
 
-    // ✅ FIX: Use driversCol (already defined at top of file) instead of db.collection
     const orders = await ordersCol.find({}).toArray();
     const drivers = await driversCol.find({}).toArray();
 
@@ -1322,7 +1386,7 @@ app.get("/api/export/drivers-report", async (req, res) => {
     await generateComplexDriverPDF(res, daysVal, summaryRows, breakdownData);
 
   } catch (err) {
-    console.error("❌ Driver Report Error:", err);
+    console.error(" Driver Report Error:", err);
     res.status(500).send("Driver PDF failed: " + err.message);
   }
 });
@@ -1406,7 +1470,7 @@ app.get("/api/export/customers-report", async (req, res) => {
     );
 
   } catch (err) {
-    console.error("❌ Error generating user PDF:", err);
+    console.error(" Error generating user PDF:", err);
     res.status(500).send("Error generating PDF: " + err.message);
   }
 });
@@ -1420,7 +1484,7 @@ app.post("/api/notify_driver_app", async (req, res) => {
       return res.status(400).json({ success: false, message: "Missing ID info" });
     }
 
-    // --- 🔍 THE DUAL-CHECK LOGIC ---
+    //  THE DUAL-CHECK LOGIC
     let order;
 
     // 1. Try finding as a STRING (common in Railway/Node setups)
@@ -1437,11 +1501,11 @@ app.post("/api/notify_driver_app", async (req, res) => {
     }
 
     if (!order) {
-      console.log(`❌ Order ${delivery_id} NOT FOUND in any format.`);
+      console.log(` Order ${delivery_id} NOT FOUND in any format.`);
       return res.status(404).json({ success: false, message: "Order not found in Database" });
     }
 
-    console.log(`✅ Order Found! Forwarding to Python...`);
+    console.log(`Order Found! Forwarding to Python...`);
 
     // 3. Forward to Python
     const PYTHON_URL = "https://driverappserver-production.up.railway.app/";
@@ -1450,13 +1514,12 @@ app.post("/api/notify_driver_app", async (req, res) => {
     return res.json(response.data);
 
   } catch (error) {
-    console.error("❌ Node Proxy Error:", error.message);
+    console.error(" Node Proxy Error:", error.message);
     return res.status(500).json({ success: false, error: error.message });
   }
 });
 app.get("/api/drivers", async (req, res) => {
   try {
-    // Assuming 'driversCol' is your MongoDB collection variable
     const drivers = await driversCol.find({}).toArray();
     res.json(drivers);
   } catch (err) {
@@ -1464,7 +1527,7 @@ app.get("/api/drivers", async (req, res) => {
   }
 });
 
-// 2. ADD NEW DRIVER
+//new driver
 app.post("/api/drivers/add", async (req, res) => {
   try {
     const { name, phone, vehicle_plate, driver_type } = req.body;
@@ -1488,7 +1551,7 @@ app.post("/api/drivers/add", async (req, res) => {
   }
 });
 
-// 3. EDIT (UPDATE) DRIVER
+//edit driver
 app.put("/api/drivers/edit/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -1517,7 +1580,7 @@ app.put("/api/drivers/edit/:id", async (req, res) => {
   }
 });
 
-// 4. DELETE DRIVER
+//delete driver
 app.delete("/api/drivers/:id", async (req, res) => {
   try {
     const { id } = req.params;
@@ -1533,7 +1596,7 @@ app.delete("/api/drivers/:id", async (req, res) => {
   }
 });
 
-// ✅ NEW: Operator Approval Endpoint
+//  Operator Approval Endpoint
 app.post("/api/approve_delivery/:id", async (req, res) => {
   try {
     const _id = await resolveOrderId(req.params.id);
@@ -1558,7 +1621,7 @@ app.post("/api/approve_delivery/:id", async (req, res) => {
       _id: result._id.toString(),
     };
 
-    // 🔥 Notify Dashboards to move the row to the 'Successful' tab
+    //  Notify Dashboards to move the row to the 'Successful' tab
     io.emit("order_updated", updatedOrder);
 
     res.json({ success: true, order: updatedOrder });
@@ -1582,7 +1645,7 @@ app.post("/api/status-sync", (req, res) => {
   res.status(200).send("Synced");
 });
 
-/* ---------------- TELEGRAM NOTIFICATION ---------------- */
+//TELEGRAM NOTIFICATION 
 
 app.post("/api/send_telegram", async (req, res) => {
   try {
@@ -1622,11 +1685,11 @@ app.post("/api/send_telegram", async (req, res) => {
       parse_mode: "Markdown",
     });
 
-    console.log(`✈️ Telegram notification sent for Order: ${order_id}`);
+    console.log(`Telegram notification sent for Order: ${order_id}`);
     res.json({ success: true, message: "Telegram message sent!" });
 
   } catch (err) {
-    console.error("❌ Telegram API Error:", err.response?.data || err.message);
+    console.error("Telegram API Error:", err.response?.data || err.message);
     res.status(500).json({
       success: false,
       error: "Failed to send message to Telegram"
