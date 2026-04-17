@@ -1719,6 +1719,23 @@ app.post("/api/internal/driver-location", (req, res) => {
   res.json({ success: true });
 });
 
+/* ---------------- INTERNAL DRIVER STATUS SYNC ---------------- */
+app.post("/api/internal/driver-status-sync", async (req, res) => {
+  try {
+    const { driver_id, is_online } = req.body;
+    if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+    const _id = safeObjectId(driver_id);
+    if (_id) {
+      await driversCol.updateOne({ _id }, { $set: { is_online } });
+    }
+    io.emit("driver_status_updated", { driver_id, is_online });
+    res.json({ success: true });
+  } catch (err) {
+    console.error("driver-status-sync error:", err);
+    res.status(500).json({ error: "Failed" });
+  }
+});
+
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
