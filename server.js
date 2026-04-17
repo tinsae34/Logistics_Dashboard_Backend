@@ -273,7 +273,13 @@ io.on("connection", async (socket) => {
     }
   });
 
-  // 6. Handle Disconnect
+  // 6. Driver location update
+  socket.on("update_location", ({ driver_id, latitude, longitude }) => {
+    if (!driver_id || latitude == null || longitude == null) return;
+    io.emit("driver_location_updated", { driver_id, latitude, longitude, timestamp: Date.now() });
+  });
+
+  // 7. Handle Disconnect
   socket.on("disconnect", () => {
     console.log(" Client disconnected:", socket.id);
   });
