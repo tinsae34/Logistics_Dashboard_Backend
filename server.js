@@ -1703,6 +1703,21 @@ app.post("/api/send_telegram", async (req, res) => {
   }
 });
 
+/* ---------------- INTERNAL LOCATION SYNC ---------------- */
+app.post("/api/internal/driver-location", (req, res) => {
+  const { driver_id, latitude, longitude } = req.body;
+  if (!driver_id || latitude == null || longitude == null) {
+    return res.status(400).json({ error: "Missing fields" });
+  }
+  io.emit("driver_location_updated", {
+    driver_id,
+    latitude,
+    longitude,
+    timestamp: Date.now()
+  });
+  res.json({ success: true });
+});
+
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
