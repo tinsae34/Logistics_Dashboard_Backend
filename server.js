@@ -4,6 +4,7 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
+const { createClient } = require("redis");
 const app = express();
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
@@ -1721,6 +1722,33 @@ app.post("/api/internal/driver-location", (req, res) => {
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
+
+  // Redis subscriber for driver location updates
+  const REDIS_URL = process.env.REDIS_URL;
+  if (REDIS_URL) {
+    try {
+      const sub = createClient({ url: REDIS_URL });
+      sub.on('error', (err) => console.error('Redis sub error:', err));
+      await sub.connect();
+      await sub.subscribe('driver_location', (msg) => {
+        try {
+          const data = JSON.parse(msg);
+          io.emit('driver_location_updated', {
+            driver_id: data.driver_id,
+            latitude: data.latitude,
+            longitude: data.longitude,
+            timestamp: Date.now()
+          });
+        } catch (e) {
+          console.error('Redis message parse error:', e);
+        }
+      });
+      console.log('✅ Redis subscriber connected');
+    } catch (e) {
+      console.error('⚠️ Redis subscriber failed:', e.message);
+    }
+  }
+
   server.listen(PORT, () =>
     console.log(`🚀 Server running on port ${PORT}`)
   );
