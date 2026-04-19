@@ -89,9 +89,9 @@ async function initDb() {
   driversCol = driversDB.collection(DRIVERS_COL);
 
   // Create indexes for fast queries — runs once, no-op if already exist
-  await ordersCol.createIndex({ timestamp: -1 });          // sort on load
   await ordersCol.createIndex({ status: 1 });               // filter by status
   await ordersCol.createIndex({ assigned_driver_id: 1 });   // driver lookups
+  await ordersCol.createIndex({ createdAt: -1 });           // time-based sort fallback
   await driversCol.createIndex({ is_online: 1 });           // online/offline filter
 
   console.log(" MongoDB connected (orders & drivers) — indexes ensured");
@@ -453,19 +453,25 @@ app.get("/api/drivers", async (_, res) => {
   res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
 });
 
-// Deliveries — only return fields the dashboard table needs; limit to recent 500 for speed
+// Deliveries — sorted by _id descending (ObjectId insertion order, always reliable)
+// _id is always present and never mixed-type unlike 'timestamp' string vs Date
 app.get("/api/deliveries", async (_, res) => {
-  const docs = await ordersCol.find({}, {
-    projection: {
-      username: 1, user_name: 1, source: 1, pickup: 1, dropoff: 1,
-      sender_phone: 1, receiver_phone: 1, full_address: 1, quantity: 1,
-      item_description: 1, status: 1, payment_from_sender_or_receiver: 1,
-      delivery_type: 1, assigned_driver_id: 1, assigned_driver_name: 1,
-      price: 1, timestamp: 1, createdAt: 1, completed_at: 1,
-      accepted_at: 1, unsuccess_reason: 1
-    }
-  }).sort({ timestamp: -1 }).limit(500).toArray();
-  res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
+  try {
+    const docs = await ordersCol.find({}, {
+      projection: {
+        username: 1, user_name: 1, source: 1, pickup: 1, dropoff: 1,
+        sender_phone: 1, receiver_phone: 1, full_address: 1, quantity: 1,
+        item_description: 1, status: 1, payment_from_sender_or_receiver: 1,
+        delivery_type: 1, assigned_driver_id: 1, assigned_driver_name: 1,
+        price: 1, timestamp: 1, createdAt: 1, completed_at: 1,
+        accepted_at: 1, unsuccess_reason: 1
+      }
+    }).sort({ _id: -1 }).limit(1000).toArray();
+    res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
+  } catch (err) {
+    console.error("❌ /api/deliveries error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
 });
 
 // Referrals
