@@ -88,7 +88,13 @@ async function initDb() {
   const driversDB = client.db(DRIVERS_DB);
   driversCol = driversDB.collection(DRIVERS_COL);
 
-  console.log(" MongoDB connected (orders & drivers)");
+  // Create indexes for fast queries — runs once, no-op if already exist
+  await ordersCol.createIndex({ timestamp: -1 });          // sort on load
+  await ordersCol.createIndex({ status: 1 });               // filter by status
+  await ordersCol.createIndex({ assigned_driver_id: 1 });   // driver lookups
+  await driversCol.createIndex({ is_online: 1 });           // online/offline filter
+
+  console.log(" MongoDB connected (orders & drivers) — indexes ensured");
 }
 
 // HELPERS 
@@ -439,15 +445,26 @@ app.post("/api/internal/new_order_sync", async (req, res) => {
     res.status(500).json({ error: "Sync failed" });
   }
 });
-// Drivers
+// Drivers — only return fields the dashboard actually needs
 app.get("/api/drivers", async (_, res) => {
-  const drivers = await driversCol.find({}).toArray();
-  res.json(drivers);
+  const drivers = await driversCol.find({}, {
+    projection: { name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1, driver_type: 1, last_token_update: 1 }
+  }).toArray();
+  res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
 });
 
-// Deliveries
+// Deliveries — only return fields the dashboard table needs; limit to recent 500 for speed
 app.get("/api/deliveries", async (_, res) => {
-  const docs = await ordersCol.find({}).sort({ timestamp: -1 }).toArray();
+  const docs = await ordersCol.find({}, {
+    projection: {
+      username: 1, user_name: 1, source: 1, pickup: 1, dropoff: 1,
+      sender_phone: 1, receiver_phone: 1, full_address: 1, quantity: 1,
+      item_description: 1, status: 1, payment_from_sender_or_receiver: 1,
+      delivery_type: 1, assigned_driver_id: 1, assigned_driver_name: 1,
+      price: 1, timestamp: 1, createdAt: 1, completed_at: 1,
+      accepted_at: 1, unsuccess_reason: 1
+    }
+  }).sort({ timestamp: -1 }).limit(500).toArray();
   res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
 });
 
