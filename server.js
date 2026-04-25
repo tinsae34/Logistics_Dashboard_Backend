@@ -281,9 +281,28 @@ io.on("connection", async (socket) => {
   });
 
   // 6. Driver location update
-  socket.on("update_location", ({ driver_id, latitude, longitude }) => {
+  socket.on("update_location", async ({ driver_id, latitude, longitude }) => {
     if (!driver_id || latitude == null || longitude == null) return;
-    io.emit("driver_location_updated", { driver_id, latitude, longitude, timestamp: Date.now() });
+    const timestamp = Date.now();
+    
+    // Broadcast for live dashboard updates
+    io.emit("driver_location_updated", { driver_id, latitude, longitude, timestamp });
+
+    // Persist to DB so it's available on dashboard reload
+    try {
+      await driversCol.updateOne(
+        { _id: safeObjectId(driver_id) },
+        { 
+          $set: { 
+            latitude, 
+            longitude, 
+            last_location_update: new Date(timestamp) 
+          } 
+        }
+      ).catch(e => console.error("❌ driversCol.updateOne error:", e));
+    } catch (err) {
+      // Silent catch to prevent socket crash
+    }
   });
 
   // 7. Handle Disconnect
@@ -291,6 +310,38 @@ io.on("connection", async (socket) => {
     console.log(" Client disconnected:", socket.id);
   });
 });
+// 10. Direct Location Update (from Driver App HTTP fallback)
+app.post("/api/internal/driver-location", async (req, res) => {
+  try {
+    const { driver_id, latitude, longitude } = req.body;
+    if (!driver_id || latitude == null || longitude == null) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
+
+    const timestamp = Date.now();
+
+    // Broadcast for live dashboard updates
+    io.emit("driver_location_updated", { driver_id, latitude, longitude, timestamp });
+
+    // Persist to DB
+    await driversCol.updateOne(
+      { _id: safeObjectId(driver_id) },
+      { 
+        $set: { 
+          latitude, 
+          longitude, 
+          last_location_update: new Date(timestamp) 
+        } 
+      }
+    ).catch(e => console.error("❌ driversCol.updateOne error:", e));
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ /api/internal/driver-location error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // API 
 // Receive updates from Python Worker
 app.post("/api/status-sync", async (req, res) => {
@@ -447,10 +498,19 @@ app.post("/api/internal/new_order_sync", async (req, res) => {
 });
 // Drivers — only return fields the dashboard actually needs
 app.get("/api/drivers", async (_, res) => {
-  const drivers = await driversCol.find({}, {
-    projection: { name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1, driver_type: 1, last_token_update: 1 }
-  }).toArray();
-  res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
+  try {
+    const drivers = await driversCol.find({}, {
+      projection: { 
+        name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1, 
+        driver_type: 1, last_token_update: 1,
+        latitude: 1, longitude: 1, last_location_update: 1
+      }
+    }).toArray();
+    res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
+  } catch (err) {
+    console.error("❌ /api/drivers error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
 });
 
 // Deliveries — sorted by _id descending (ObjectId insertion order, always reliable)
@@ -636,6 +696,40 @@ app.delete("/api/delete_order/:id", async (req, res) => {
   res.json({ success: true });
 });
 
+
+app.put("/api/update_delivery/:id", async (req, res) => {
+  try {
+    const _id = await resolveOrderId(req.params.id);
+    if (!_id) return res.status(404).json({ error: "Order not found" });
+
+    const updates = { ...req.body };
+    delete updates._id; // Ensure we don't try to update the immutable _id
+
+    // Normalize types
+    if (updates.quantity) updates.quantity = Number(updates.quantity);
+    if (updates.price !== undefined && updates.price !== "" && updates.price !== null) {
+      updates.price = Number(updates.price);
+    }
+
+    const result = await ordersCol.findOneAndUpdate(
+      { _id },
+      { $set: updates },
+      { returnDocument: "after" }
+    );
+
+    const updatedOrder = result.value || result;
+    const sanitized = { ...updatedOrder, _id: updatedOrder._id.toString() };
+
+    // Broadcast to all dashboard clients
+    io.emit("order_updated", sanitized);
+    emitStatusUpdate(sanitized);
+
+    res.json({ success: true, order: sanitized });
+  } catch (err) {
+    console.error("update_delivery failed:", err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
 
 app.post("/api/create_delivery", async (req, res) => {
   try {
