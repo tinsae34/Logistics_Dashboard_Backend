@@ -442,6 +442,20 @@ app.post("/api/drivers/wallet/update", async (req, res) => {
   }
 });
 
+// Internal sync from Python backend
+app.post("/api/internal/sync-availability", async (req, res) => {
+  try {
+    const { driver_id, is_available } = req.body;
+    
+    // Just broadcast the update to all dashboard clients via Socket.IO
+    io.emit("driver_availability_updated", { driver_id, is_available });
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // Update Driver Availability (Daily Check-in)
 app.post("/api/driver/:id/availability", async (req, res) => {
   try {
