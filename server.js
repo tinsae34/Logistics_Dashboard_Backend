@@ -442,6 +442,30 @@ app.post("/api/drivers/wallet/update", async (req, res) => {
   }
 });
 
+// Update Driver Availability (Daily Check-in)
+app.post("/api/driver/:id/availability", async (req, res) => {
+  try {
+    const _id = safeObjectId(req.params.id);
+    if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+    const { is_available } = req.body;
+    await driversCol.updateOne(
+      { _id },
+      { 
+        $set: { 
+          is_working_today: !!is_available,
+          last_availability_update: new Date()
+        } 
+      }
+    );
+
+    io.emit("driver_availability_updated", { driver_id: req.params.id, is_available });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // Get Driver Wallet Balance
 app.get("/api/drivers/wallet/balance/:id", async (req, res) => {
   try {
@@ -502,7 +526,7 @@ app.get("/api/drivers", async (_, res) => {
     const drivers = await driversCol.find({}, {
       projection: { 
         name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1, 
-        driver_type: 1, last_token_update: 1,
+        driver_type: 1, last_token_update: 1, is_working_today: 1,
         latitude: 1, longitude: 1, last_location_update: 1
       }
     }).toArray();
