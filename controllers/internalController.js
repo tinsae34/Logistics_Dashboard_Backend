@@ -1,36 +1,50 @@
 const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId } = require("../utils/helpers");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { updateDriverLocation } = require("../services/locationService");
 
 module.exports = (io) => {
   // Receive status updates (accepted, picked_up, delivered) from Python Worker
   const statusSync = async (req, res) => {
     try {
-      const { order_id, status, completed_at, driver_id } = req.body;
-      const _id = safeObjectId(order_id);
-      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+      const { order_id, ...updates } = req.body;
+      const _id = safeObjectId(order_id || req.body._id);
+      
+      console.log(`🔌 Incoming status-sync from Python: ID=${order_id} Status=${updates.status}`);
 
-      // In the original file, /api/status-sync also updated the database!
+      if (!_id) {
+        console.error("❌ statusSync: Invalid Order ID provided");
+        return res.status(400).json({ error: "Invalid ID" });
+      }
+
+      // Update the database
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id },
-        { $set: { status, updatedAt: new Date(), ...(completed_at ? { completed_at } : {}) } },
+        { $set: { ...updates, updatedAt: new Date() } },
         { returnDocument: "after" }
       );
 
-      const updatedDoc = result.value || result;
+      // Handle both driver versions
+      const updatedDoc = (result && result.value) ? result.value : result;
+
       if (updatedDoc) {
         const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
-        // Broadcast to all dashboard clients
-        io.emit("order_updated", sanitized);
-        io.emit("order_status_updated", { ...sanitized, order_id: sanitized._id });
-        console.log(`📡 Status Sync: Order ${order_id} -> ${status}`);
+        
+        // Use standard helpers to ensure matching payload structure
+        broadcastUpdate(io, sanitized);
+        emitStatusUpdate(io, sanitized);
+        
+        console.log(`✅ Status Sync Success: ${order_id} -> ${updates.status}`);
+      } else {
+        console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
+        // Fallback: Notify dashboard even if DB update failed (could be race condition)
+        io.emit("order_status_updated", { ...updates, order_id: String(_id) });
       }
 
       res.json({ success: true });
     } catch (err) {
-      console.error("statusSync error:", err);
+      console.error("❌ statusSync error:", err);
       res.status(500).json({ error: "Sync failed" });
     }
   };
