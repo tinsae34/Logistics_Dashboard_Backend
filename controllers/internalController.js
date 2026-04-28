@@ -5,11 +5,34 @@ const { safeObjectId } = require("../utils/helpers");
 const { updateDriverLocation } = require("../services/locationService");
 
 module.exports = (io) => {
-  // Receive status updates from Python Worker
-  const statusSync = (req, res) => {
-    const { order_id, status, completed_at } = req.body;
-    io.emit("order_status_updated", { order_id, status, completed_at });
-    res.status(200).send("Synced");
+  // Receive status updates (accepted, picked_up, delivered) from Python Worker
+  const statusSync = async (req, res) => {
+    try {
+      const { order_id, status, completed_at, driver_id } = req.body;
+      const _id = safeObjectId(order_id);
+      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+      // In the original file, /api/status-sync also updated the database!
+      const result = await collections.ordersCol.findOneAndUpdate(
+        { _id },
+        { $set: { status, updatedAt: new Date(), ...(completed_at ? { completed_at } : {}) } },
+        { returnDocument: "after" }
+      );
+
+      const updatedDoc = result.value || result;
+      if (updatedDoc) {
+        const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
+        // Broadcast to all dashboard clients
+        io.emit("order_updated", sanitized);
+        io.emit("order_status_updated", { ...sanitized, order_id: sanitized._id });
+        console.log(`📡 Status Sync: Order ${order_id} -> ${status}`);
+      }
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("statusSync error:", err);
+      res.status(500).json({ error: "Sync failed" });
+    }
   };
 
   // Sync driver online/offline status from Python Backend
@@ -17,6 +40,8 @@ module.exports = (io) => {
     try {
       const { driver_id, is_online } = req.body;
       if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+
+      console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
 
       const _id = safeObjectId(driver_id);
       if (_id) {
@@ -115,8 +140,34 @@ module.exports = (io) => {
     }
   };
 
+  // Update Driver Availability (Daily Check-in from Driver App)
+  const updateAvailability = async (req, res) => {
+    try {
+      const _id = safeObjectId(req.params.id);
+      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+      const { is_available } = req.body;
+      await collections.driversCol.updateOne(
+        { _id },
+        {
+          $set: {
+            is_working_today: !!is_available,
+            last_availability_update: new Date()
+          }
+        }
+      );
+
+      console.log(`✅ Driver ${req.params.id} availability updated: ${is_available}`);
+      io.emit("driver_availability_updated", { driver_id: req.params.id, is_available });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("updateAvailability error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+
   return {
     statusSync, driverStatusSync, driverLocation,
-    newOrderSync, notifyDriverApp, syncAvailability,
+    newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
   };
 };
