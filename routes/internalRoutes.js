@@ -10,6 +10,7 @@ module.exports = (io) => {
   router.post("/api/internal/new_order_sync", ctrl.newOrderSync);
   router.post("/api/notify_driver_app", ctrl.notifyDriverApp);
   router.post("/api/internal/sync-availability", ctrl.syncAvailability);
+  router.post("/api/driver/:id/availability", ctrl.updateAvailability);
 
   return router;
 };
