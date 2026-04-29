@@ -1,0 +1,36 @@
+const { MongoClient } = require("mongodb");
+
+const MONGO_URI = process.env.MONGO_URI;
+const ORDERS_DB = process.env.ORDERS_DB;
+const ORDERS_COL = process.env.ORDERS_COL;
+const DRIVERS_DB = process.env.DRIVERS_DB;
+const DRIVERS_COL = process.env.DRIVERS_COL;
+
+// Shared collection references — populated after initDb()
+const collections = {
+  ordersCol: null,
+  driversCol: null,
+  usersCol: null,
+};
+
+async function initDb() {
+  const client = new MongoClient(MONGO_URI);
+  await client.connect();
+
+  const ordersDB = client.db(ORDERS_DB);
+  collections.ordersCol = ordersDB.collection(ORDERS_COL);
+  collections.usersCol = ordersDB.collection("users");
+
+  const driversDB = client.db(DRIVERS_DB);
+  collections.driversCol = driversDB.collection(DRIVERS_COL);
+
+  // Create indexes for fast queries — runs once, no-op if already exist
+  await collections.ordersCol.createIndex({ status: 1 });
+  await collections.ordersCol.createIndex({ assigned_driver_id: 1 });
+  await collections.ordersCol.createIndex({ createdAt: -1 });
+  await collections.driversCol.createIndex({ is_online: 1 });
+
+  console.log(" MongoDB connected (orders & drivers) — indexes ensured");
+}
+
+module.exports = { initDb, collections };
