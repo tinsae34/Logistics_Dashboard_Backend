@@ -4,10 +4,24 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const { MongoClient, ObjectId } = require("mongodb");
 const axios = require("axios");
+const { createClient } = require("redis");
 const app = express();
 const PDFDocument = require("pdfkit-table");
 const admin = require("firebase-admin");
-const serviceAccount = require("./firebase-key.json");
+const { createAdapter } = require("@socket.io/redis-adapter");
+
+let serviceAccount;
+const firebaseKeyEnv = process.env.FIREBASE_KEY;
+if (firebaseKeyEnv) {
+  try {
+    serviceAccount = JSON.parse(firebaseKeyEnv);
+  } catch (err) {
+    console.error("⚠️ Failed to parse FIREBASE_KEY env var:", err.message);
+    serviceAccount = require("./firebase-key.json");
+  }
+} else {
+  serviceAccount = require("./firebase-key.json");
+}
 
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount)
@@ -18,6 +32,46 @@ app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
+
+const REDIS_URL = process.env.REDIS_URL;
+let pubClient;
+let subClient;
+
+if (REDIS_URL) {
+  pubClient = createClient({ url: REDIS_URL });
+  subClient = pubClient.duplicate();
+
+  Promise.all([pubClient.connect(), subClient.connect()]).then(() => {
+    io.adapter(createAdapter(pubClient, subClient));
+    console.log("✅ Socket.IO Redis Adapter connected.");
+
+    subClient.subscribe("driver_location", (message) => {
+      try {
+        const data = JSON.parse(message);
+        io.emit("driver_location_updated", data);
+      } catch(e) {
+        console.error("❌ Redis sub message parse error:", e);
+      }
+    });
+  }).catch(err => console.error("⚠️ Redis Setup Error:", err));
+}
+
+const updateDriverLocation = async (driver_id, latitude, longitude, timestamp) => {
+  const locData = { driver_id, latitude, longitude, timestamp };
+  
+  if (pubClient && pubClient.isOpen) {
+    try {
+      const key = `driver:${driver_id}:location`;
+      await pubClient.setEx(key, 60, JSON.stringify(locData));
+      await pubClient.publish("driver_location", JSON.stringify(locData));
+    } catch(err) {
+      console.error("⚠️ Redis location update error:", err.message);
+      io.emit("driver_location_updated", locData);
+    }
+  } else {
+    io.emit("driver_location_updated", locData);
+  }
+};
 
 
 const MONGO_URI = process.env.MONGO_URI;
@@ -87,7 +141,49 @@ async function initDb() {
   const driversDB = client.db(DRIVERS_DB);
   driversCol = driversDB.collection(DRIVERS_COL);
 
-  console.log(" MongoDB connected (orders & drivers)");
+  // Create indexes for fast queries — runs once, no-op if already exist
+  await ordersCol.createIndex({ status: 1 });               // filter by status
+  await ordersCol.createIndex({ assigned_driver_id: 1 });   // driver lookups
+  await ordersCol.createIndex({ createdAt: -1 });           // time-based sort fallback
+  await driversCol.createIndex({ is_online: 1 });           // online/offline filter
+
+  console.log(" MongoDB connected (orders & drivers) — indexes ensured");
+
+  // Start Batch persist worker
+  setInterval(async () => {
+    if (!pubClient || !pubClient.isOpen || !driversCol) return;
+    try {
+      const keys = await pubClient.keys("driver:*:location");
+      if (keys.length === 0) return;
+      
+      const values = await pubClient.mGet(keys);
+      const bulkOps = [];
+      for (const val of values) {
+        if (!val) continue;
+        const data = JSON.parse(val);
+        if (data && data.driver_id) {
+          bulkOps.push({
+            updateOne: {
+              filter: { _id: safeObjectId(data.driver_id) },
+              update: {
+                $set: {
+                  latitude: data.latitude,
+                  longitude: data.longitude,
+                  last_location_update: new Date(data.timestamp)
+                }
+              }
+            }
+          });
+        }
+      }
+      
+      if (bulkOps.length > 0) {
+        await driversCol.bulkWrite(bulkOps, { ordered: false });
+      }
+    } catch (err) {
+      console.error("❌ Redis -> MongoDB sync error:", err);
+    }
+  }, 15000);
 }
 
 // HELPERS 
@@ -273,11 +369,36 @@ io.on("connection", async (socket) => {
     }
   });
 
-  // 6. Handle Disconnect
+  // 6. Driver location update
+  socket.on("update_location", async ({ driver_id, latitude, longitude }) => {
+    if (!driver_id || latitude == null || longitude == null) return;
+    const timestamp = Date.now();
+    await updateDriverLocation(driver_id, latitude, longitude, timestamp);
+  });
+
+  // 7. Handle Disconnect
   socket.on("disconnect", () => {
     console.log(" Client disconnected:", socket.id);
   });
 });
+// 10. Direct Location Update (from Driver App HTTP fallback)
+app.post("/api/internal/driver-location", async (req, res) => {
+  try {
+    const { driver_id, latitude, longitude } = req.body;
+    if (!driver_id || latitude == null || longitude == null) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
+
+    const timestamp = Date.now();
+    await updateDriverLocation(driver_id, latitude, longitude, timestamp);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ /api/internal/driver-location error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // API 
 // Receive updates from Python Worker
 app.post("/api/status-sync", async (req, res) => {
@@ -432,16 +553,42 @@ app.post("/api/internal/new_order_sync", async (req, res) => {
     res.status(500).json({ error: "Sync failed" });
   }
 });
-// Drivers
+// Drivers — only return fields the dashboard actually needs
 app.get("/api/drivers", async (_, res) => {
-  const drivers = await driversCol.find({}).toArray();
-  res.json(drivers);
+  try {
+    const drivers = await driversCol.find({}, {
+      projection: {
+        name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
+        driver_type: 1, last_token_update: 1,
+        latitude: 1, longitude: 1, last_location_update: 1
+      }
+    }).toArray();
+    res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
+  } catch (err) {
+    console.error("❌ /api/drivers error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
 });
 
-// Deliveries
+// Deliveries — sorted by _id descending (ObjectId insertion order, always reliable)
+// _id is always present and never mixed-type unlike 'timestamp' string vs Date
 app.get("/api/deliveries", async (_, res) => {
-  const docs = await ordersCol.find({}).sort({ timestamp: -1 }).toArray();
-  res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
+  try {
+    const docs = await ordersCol.find({}, {
+      projection: {
+        username: 1, user_name: 1, source: 1, pickup: 1, dropoff: 1,
+        sender_phone: 1, receiver_phone: 1, full_address: 1, quantity: 1,
+        item_description: 1, status: 1, payment_from_sender_or_receiver: 1,
+        delivery_type: 1, assigned_driver_id: 1, assigned_driver_name: 1,
+        price: 1, timestamp: 1, createdAt: 1, completed_at: 1,
+        accepted_at: 1, unsuccess_reason: 1
+      }
+    }).sort({ _id: -1 }).limit(1000).toArray();
+    res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
+  } catch (err) {
+    console.error("❌ /api/deliveries error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
 });
 
 // Referrals
@@ -606,6 +753,40 @@ app.delete("/api/delete_order/:id", async (req, res) => {
   res.json({ success: true });
 });
 
+
+app.put("/api/update_delivery/:id", async (req, res) => {
+  try {
+    const _id = await resolveOrderId(req.params.id);
+    if (!_id) return res.status(404).json({ error: "Order not found" });
+
+    const updates = { ...req.body };
+    delete updates._id; // Ensure we don't try to update the immutable _id
+
+    // Normalize types
+    if (updates.quantity) updates.quantity = Number(updates.quantity);
+    if (updates.price !== undefined && updates.price !== "" && updates.price !== null) {
+      updates.price = Number(updates.price);
+    }
+
+    const result = await ordersCol.findOneAndUpdate(
+      { _id },
+      { $set: updates },
+      { returnDocument: "after" }
+    );
+
+    const updatedOrder = result.value || result;
+    const sanitized = { ...updatedOrder, _id: updatedOrder._id.toString() };
+
+    // Broadcast to all dashboard clients
+    io.emit("order_updated", sanitized);
+    emitStatusUpdate(sanitized);
+
+    res.json({ success: true, order: sanitized });
+  } catch (err) {
+    console.error("update_delivery failed:", err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
 
 app.post("/api/create_delivery", async (req, res) => {
   try {
@@ -1697,14 +1878,72 @@ app.post("/api/send_telegram", async (req, res) => {
   }
 });
 
+/* ---------------- INTERNAL LOCATION SYNC ---------------- */
+app.post("/api/internal/driver-location", (req, res) => {
+  const { driver_id, latitude, longitude } = req.body;
+  if (!driver_id || latitude == null || longitude == null) {
+    return res.status(400).json({ error: "Missing fields" });
+  }
+  io.emit("driver_location_updated", {
+    driver_id,
+    latitude,
+    longitude,
+    timestamp: Date.now()
+  });
+  res.json({ success: true });
+});
+
+/* ---------------- INTERNAL DRIVER STATUS SYNC ---------------- */
+app.post("/api/internal/driver-status-sync", async (req, res) => {
+  try {
+    const { driver_id, is_online } = req.body;
+    if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+    const _id = safeObjectId(driver_id);
+    if (_id) {
+      await driversCol.updateOne({ _id }, { $set: { is_online } });
+    }
+    io.emit("driver_status_updated", { driver_id, is_online });
+    res.json({ success: true });
+  } catch (err) {
+    console.error("driver-status-sync error:", err);
+    res.status(500).json({ error: "Failed" });
+  }
+});
+
 /* ---------------- START ---------------- */
 (async () => {
   await initDb();
+
+  // Redis subscriber for driver location updates
+  const REDIS_URL = process.env.REDIS_URL;
+  if (REDIS_URL) {
+    try {
+      const sub = createClient({ url: REDIS_URL });
+      sub.on('error', (err) => console.error('Redis sub error:', err));
+      await sub.connect();
+      await sub.subscribe('driver_location', (msg) => {
+        try {
+          const data = JSON.parse(msg);
+          io.emit('driver_location_updated', {
+            driver_id: data.driver_id,
+            latitude: data.latitude,
+            longitude: data.longitude,
+            timestamp: Date.now()
+          });
+        } catch (e) {
+          console.error('Redis message parse error:', e);
+        }
+      });
+      console.log('✅ Redis subscriber connected');
+    } catch (e) {
+      console.error('⚠️ Redis subscriber failed:', e.message);
+    }
+  }
+
   server.listen(PORT, () =>
     console.log(`🚀 Server running on port ${PORT}`)
   );
 })();
-
 
 
 
