@@ -6,9 +6,14 @@ const { updateDriverLocation } = require("../services/locationService");
 
 module.exports = (io) => {
   // Receive status updates (accepted, picked_up, delivered) from Python Worker
+  // Receive status updates (accepted, picked_up, delivered) from Python Worker
   const statusSync = async (req, res) => {
     try {
       const { order_id, ...updates } = req.body;
+      // Remove fields that shouldn't be in the $set update
+      delete updates._id;
+      delete updates.order_id;
+
       const _id = safeObjectId(order_id || req.body._id);
       
       console.log(`🔌 Incoming status-sync from Python: ID=${order_id} Status=${updates.status}`);
@@ -38,7 +43,7 @@ module.exports = (io) => {
         console.log(`✅ Status Sync Success: ${order_id} -> ${updates.status}`);
       } else {
         console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
-        // Fallback: Notify dashboard even if DB update failed (could be race condition)
+        // Fallback: Notify dashboard even if DB update failed
         io.emit("order_status_updated", { ...updates, order_id: String(_id) });
       }
 
@@ -116,24 +121,16 @@ module.exports = (io) => {
         return res.status(400).json({ success: false, message: "Missing ID info" });
       }
 
-      let order;
-      order = await collections.ordersCol.findOne({ _id: delivery_id });
-      if (!order) {
-        try {
-          order = await collections.ordersCol.findOne({ _id: new ObjectId(delivery_id) });
-        } catch (err) {
-          console.log("Invalid ObjectId format, skipping check.");
-        }
-      }
-
-      if (!order) {
-        console.log(` Order ${delivery_id} NOT FOUND in any format.`);
-        return res.status(404).json({ success: false, message: "Order not found in Database" });
-      }
-
       console.log(`Order Found! Forwarding to Python...`);
-      const PYTHON_URL = "https://driverappserver-production.up.railway.app/";
-      const response = await axios.post(PYTHON_URL, { delivery_id, driver_id });
+      const PYTHON_URL = process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app";
+      const INTERNAL_KEY = process.env.INTERNAL_API_KEY || "your-internal-key";
+
+      const response = await axios.post(`${PYTHON_URL}/api/internal/notify_driver`, { 
+        delivery_id, 
+        driver_id 
+      }, {
+        headers: { "x-internal-key": INTERNAL_KEY }
+      });
 
       return res.json(response.data);
     } catch (error) {
@@ -146,6 +143,16 @@ module.exports = (io) => {
   const syncAvailability = async (req, res) => {
     try {
       const { driver_id, is_available } = req.body;
+      console.log(`📡 Availability Sync: ${driver_id} -> ${is_available ? 'ON' : 'OFF'}`);
+
+      const _id = safeObjectId(driver_id);
+      if (_id) {
+        await collections.driversCol.updateOne(
+          { _id }, 
+          { $set: { is_working_today: is_available, last_availability_update: new Date() } }
+        );
+      }
+
       io.emit("driver_availability_updated", { driver_id, is_available });
       res.json({ success: true });
     } catch (err) {
