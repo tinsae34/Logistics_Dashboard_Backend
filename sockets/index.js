@@ -1,4 +1,182 @@
-// Thin accessor — all collection references come from config/db.js
+const axios = require("axios");
 const { collections } = require("../config/db");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
+const { sendPushNotification } = require("../services/firebaseService");
+const { updateDriverLocation } = require("../services/locationService");
 
-module.exports = collections;
+/**
+ * Register all Socket.IO event handlers.
+ * @param {import("socket.io").Server} io
+ */
+function registerSocketHandlers(io) {
+  io.on("connection", async (socket) => {
+    console.log(" Client connected:", socket.id);
+
+    // 1. Join Room for private messaging
+    socket.on("join_driver", (driverId) => {
+      if (!driverId) return;
+      socket.join(driverId);
+      console.log(` Driver joined room: ${driverId}`);
+    });
+
+    // 2. Handle New Order Broadcast
+    socket.on("new_order", async (order) => {
+      try {
+        const _id = safeObjectId(order._id);
+        if (!_id) return;
+
+        const saved = await collections.ordersCol.findOne({ _id });
+        if (!saved) return;
+
+        io.emit("order_created", { ...saved, _id: saved._id.toString() });
+      } catch (err) {
+        console.error(" new_order broadcast failed:", err);
+      }
+    });
+
+    // 3. Generic update
+    socket.on("update_order", async ({ order_id, updates }, ack) => {
+      try {
+        const _id = safeObjectId(order_id);
+        if (!_id) return ack?.({ success: false, message: "Invalid ID" });
+
+        const resDoc = await collections.ordersCol.findOneAndUpdate(
+          { _id }, { $set: updates }, { returnDocument: "after" }
+        );
+
+        const doc = resDoc.value || resDoc;
+        if (!doc) return ack?.({ success: false, message: "Order not found" });
+
+        broadcastUpdate(io, doc);
+        ack?.({ success: true });
+      } catch (err) {
+        console.error(err);
+        ack?.({ success: false });
+      }
+    });
+
+    // 4. Assign Driver
+    socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
+      try {
+        const orderObjectId = safeObjectId(order_id);
+        const driverObjectId = safeObjectId(driver_id);
+
+        if (!orderObjectId || !driverObjectId) {
+          return ack?.({ success: false, error: "Invalid IDs" });
+        }
+
+        const [order, driver] = await Promise.all([
+          collections.ordersCol.findOne({ _id: orderObjectId }),
+          collections.driversCol.findOne({ _id: driverObjectId }),
+        ]);
+
+        if (!order || !driver) {
+          return ack?.({ success: false, error: "Order or Driver not found" });
+        }
+
+        const update = {
+          assigned_driver_id: driverObjectId,
+          assigned_driver_name: driver.name,
+          status: "pending",
+          assigned_at: new Date(),
+        };
+
+        const result = await collections.ordersCol.findOneAndUpdate(
+          { _id: orderObjectId }, { $set: update }, { returnDocument: "after" }
+        );
+
+        const doc = result.value || result;
+        const updatedOrder = { ...doc, _id: doc._id.toString() };
+
+        // NOTIFY PYTHON WORKER
+        if (driver_id) {
+          const MAX_RETRIES = 3;
+          let attempt = 0;
+          let notified = false;
+
+          while (attempt < MAX_RETRIES && !notified) {
+            try {
+              await axios.post(
+                "https://driverappserver-production.up.railway.app/api/internal/notify_driver",
+                { driver_id, delivery_id: updatedOrder._id },
+                { timeout: 3000 }
+              );
+              console.log(`🚀 Python notified for Driver: ${driver_id}`);
+              notified = true;
+            } catch (err) {
+              attempt++;
+              console.error(`⚠️ Failed to notify Python worker (Attempt ${attempt}/${MAX_RETRIES}):`, err.message);
+              if (attempt < MAX_RETRIES) await new Promise((res) => setTimeout(res, 500));
+            }
+          }
+
+          if (!notified) {
+            console.error("gave up notifying Python worker after 3 attempts");
+            if (driver.fcm_token) {
+              sendPushNotification(
+                driver.fcm_token,
+                "New Order Assigned",
+                `New delivery from ${updatedOrder.pickup} to ${updatedOrder.dropoff}`,
+                { order_id: updatedOrder._id }
+              );
+            }
+          }
+        }
+
+        io.emit("order_updated", updatedOrder);
+        emitStatusUpdate(io, updatedOrder);
+        io.to(driver_id).emit("driver_new_order", updatedOrder);
+        io.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
+
+        ack?.({ success: true, order: updatedOrder });
+      } catch (err) {
+        console.error("❌ assign_driver error:", err);
+        ack?.({ success: false, error: "Server error" });
+      }
+    });
+
+    // 5. Update Order Status
+    socket.on("update_order_status", async ({ order_id, status }, ack) => {
+      try {
+        const _id = safeObjectId(order_id);
+        if (!_id) return ack?.({ success: false, error: "Invalid ID" });
+
+        const updateData = { status };
+        const now = new Date().toISOString();
+        if (status === "delivered") updateData.completed_at = now;
+        if (status === "accepted") updateData.accepted_at = now;
+
+        const result = await collections.ordersCol.findOneAndUpdate(
+          { _id }, { $set: updateData }, { returnDocument: "after" }
+        );
+
+        const doc = result.value || result;
+        if (doc) {
+          const sanitized = { ...doc, _id: doc._id.toString() };
+          io.emit("order_updated", sanitized);
+          emitStatusUpdate(io, sanitized);
+          ack?.({ success: true });
+        } else {
+          ack?.({ success: false, error: "Order not found" });
+        }
+      } catch (err) {
+        console.error("❌ update_order_status error:", err);
+        ack?.({ success: false });
+      }
+    });
+
+    // 6. Driver location update
+    socket.on("update_location", async ({ driver_id, latitude, longitude }) => {
+      if (!driver_id || latitude == null || longitude == null) return;
+      const timestamp = Date.now();
+      await updateDriverLocation(io, driver_id, latitude, longitude, timestamp);
+    });
+
+    // 7. Handle Disconnect
+    socket.on("disconnect", () => {
+      console.log(" Client disconnected:", socket.id);
+    });
+  });
+}
+
+module.exports = { registerSocketHandlers };
