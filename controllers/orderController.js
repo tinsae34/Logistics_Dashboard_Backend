@@ -214,7 +214,7 @@ module.exports = (io) => {
             accepted_at: 1, unsuccess_reason: 1,
           },
         })
-        .sort({ _id: -1 })
+        .sort({ createdAt: -1 })
         .limit(1000)
         .toArray();
       res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
