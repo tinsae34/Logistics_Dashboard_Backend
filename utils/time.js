@@ -30,7 +30,7 @@ const getAddisTime = () => {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
+    hour12: true,
   });
 
   const parts = formatter.formatToParts(now);
@@ -39,11 +39,17 @@ const getAddisTime = () => {
     d[type] = value;
   });
 
-  const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`;
-  const localDateStr = `${d.year}-${d.month}-${d.day}T${d.hour}:${d.minute}:${d.second}.000Z`;
-  const createdAt = new Date(localDateStr);
+  // Ensure 2-digit hour (Intl with hour12 can sometimes return 1-digit)
+  let hour = d.hour;
+  if (hour.length === 1) hour = "0" + hour;
+  // Handle the case where hour might be "24" or "0" depending on environment
+  if (hour === "24") hour = "12";
 
-  return { timestamp, createdAt };
+  // Format: "YYYY-MM-DD HH:mm:ss " (Matches Python %Y-%m-%d %I:%M:%S )
+  const timestamp = `${d.year}-${d.month}-${d.day} ${hour}:${d.minute}:${d.second} `;
+  
+  // Mini_back stores createdAt as the same string as timestamp
+  return { timestamp, createdAt: timestamp };
 };
 
 module.exports = { getFilterDate, parseTimestamp, getAddisTime };
