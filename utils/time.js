@@ -47,7 +47,8 @@ const getAddisTime = () => {
   // Format: "YYYY-MM-DD HH:mm:ss " (Matches Python exactly)
   const timestamp = `${p.year}-${p.month}-${p.day} ${hour}:${p.minute}:${p.second} `;
   
-  return { timestamp, createdAt: timestamp };
+  // Use a real Date object for createdAt to ensure correct MongoDB sorting
+  return { timestamp, createdAt: now };
 };
 
 module.exports = { getFilterDate, parseTimestamp, getAddisTime };
