@@ -17,10 +17,10 @@ const parseTimestamp = (ts) => {
 };
 
 /**
- * Generate a formatted timestamp string matching Mini_back's format.
- * Returns: "2026-05-01 08:30:45 " (12-hour clock with trailing space)
+ * Generate Addis Ababa local time parts.
+ * Returns { timestamp: "2026-01-05 08:48:36", createdAt: Date }
  */
-const getFormattedTimestamp = () => {
+const getAddisTime = () => {
   const now = new Date();
   const formatter = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Addis_Ababa",
@@ -34,25 +34,20 @@ const getFormattedTimestamp = () => {
   });
 
   const parts = formatter.formatToParts(now);
-  const d = {};
+  const p = {};
   parts.forEach(({ type, value }) => {
-    d[type] = value;
+    p[type] = value;
   });
 
-  let hour = d.hour;
+  // Extract and normalize hour to match Python's %I (01-12)
+  let hour = p.hour;
   if (hour.length === 1) hour = "0" + hour;
-  if (hour === "24") hour = "12";
+  if (hour === "00" || hour === "0" || hour === "24") hour = "12";
 
-  return `${d.year}-${d.month}-${d.day} ${hour}:${d.minute}:${d.second} `;
-};
-
-/**
- * Generate Addis Ababa local time parts.
- * Returns { timestamp: String, createdAt: String } (Both same format for Mini_back consistency)
- */
-const getAddisTime = () => {
-  const timestamp = getFormattedTimestamp();
+  // Format: "YYYY-MM-DD HH:mm:ss " (Matches Python exactly)
+  const timestamp = `${p.year}-${p.month}-${p.day} ${hour}:${p.minute}:${p.second} `;
+  
   return { timestamp, createdAt: timestamp };
 };
 
-module.exports = { getFilterDate, parseTimestamp, getAddisTime, getFormattedTimestamp };
+module.exports = { getFilterDate, parseTimestamp, getAddisTime };
