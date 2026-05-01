@@ -3,7 +3,7 @@ const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { updateDriverLocation } = require("../services/locationService");
-const { getFormattedTimestamp } = require("../utils/time");
+const { getAddisTime } = require("../utils/time");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 module.exports = (io) => {
@@ -27,7 +27,7 @@ module.exports = (io) => {
       // Update the database
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id },
-        { $set: { ...updates, updatedAt: getFormattedTimestamp() } },
+        { $set: { ...updates, updatedAt: getAddisTime().timestamp } },
         { returnDocument: "after" }
       );
 
@@ -171,7 +171,7 @@ module.exports = (io) => {
         {
           $set: {
             is_working_today: !!is_available,
-            last_availability_update: getFormattedTimestamp()
+            last_availability_update: new Date()
           }
         }
       );
