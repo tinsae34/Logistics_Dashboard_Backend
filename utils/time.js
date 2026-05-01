@@ -30,25 +30,20 @@ const getAddisTime = () => {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: true,
+    hour12: false,
   });
 
   const parts = formatter.formatToParts(now);
-  const p = {};
+  const d = {};
   parts.forEach(({ type, value }) => {
-    p[type] = value;
+    d[type] = value;
   });
 
-  // Extract and normalize hour to match Python's %I (01-12)
-  let hour = p.hour;
-  if (hour.length === 1) hour = "0" + hour;
-  if (hour === "00" || hour === "0" || hour === "24") hour = "12";
+  const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`;
+  const localDateStr = `${d.year}-${d.month}-${d.day}T${d.hour}:${d.minute}:${d.second}.000Z`;
+  const createdAt = new Date(localDateStr);
 
-  // Format: "YYYY-MM-DD HH:mm:ss " (Matches Python exactly)
-  const timestamp = `${p.year}-${p.month}-${p.day} ${hour}:${p.minute}:${p.second} `;
-  
-  // Use a real Date object for createdAt to ensure correct MongoDB sorting
-  return { timestamp, createdAt: now };
+  return { timestamp, createdAt };
 };
 
 module.exports = { getFilterDate, parseTimestamp, getAddisTime };
