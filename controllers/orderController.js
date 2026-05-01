@@ -86,7 +86,7 @@ module.exports = (io) => {
       const { status, reason } = req.body;
       const update = {
         status,
-        ...(status === "successful" ? { completed_at: getAddisTime().timestamp } : {}),
+        ...(status === "successful" ? { completed_at: new Date().toISOString() } : {}),
       };
       if (status === "unsuccessful" && reason) update.unsuccess_reason = reason;
 
@@ -186,7 +186,7 @@ module.exports = (io) => {
 
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id },
-        { $set: { status: "successful", approved_at: getAddisTime().timestamp } },
+        { $set: { status: "successful", approved_at: new Date() } },
         { returnDocument: "after" }
       );
 
@@ -214,7 +214,7 @@ module.exports = (io) => {
             accepted_at: 1, unsuccess_reason: 1,
           },
         })
-        .sort({ createdAt: -1 })
+        .sort({ _id: -1 })
         .limit(1000)
         .toArray();
       res.json(docs.map((d) => ({ ...d, _id: d._id.toString() })));
