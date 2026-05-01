@@ -2,7 +2,7 @@ const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
-const { getAddisTime } = require("../utils/time");
+const { getAddisTime, getFormattedTimestamp } = require("../utils/time");
 const { sendPushNotification } = require("../services/firebaseService");
 
 module.exports = (io) => {
@@ -86,7 +86,7 @@ module.exports = (io) => {
       const { status, reason } = req.body;
       const update = {
         status,
-        ...(status === "successful" ? { completed_at: new Date().toISOString() } : {}),
+        ...(status === "successful" ? { completed_at: getFormattedTimestamp() } : {}),
       };
       if (status === "unsuccessful" && reason) update.unsuccess_reason = reason;
 
@@ -186,7 +186,7 @@ module.exports = (io) => {
 
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id },
-        { $set: { status: "successful", approved_at: new Date() } },
+        { $set: { status: "successful", approved_at: getFormattedTimestamp() } },
         { returnDocument: "after" }
       );
 
