@@ -1,6 +1,7 @@
 const { ObjectId } = require("mongodb");
 const { collections } = require("../config/db");
 const { safeObjectId } = require("../utils/helpers");
+const { getFormattedTimestamp } = require("../utils/time");
 
 module.exports = (io) => {
   const getDrivers = async (req, res) => {
@@ -29,7 +30,7 @@ module.exports = (io) => {
         name, phone,
         vehicle_plate: vehicle_plate || "N/A",
         driver_type: driver_type || "official",
-        createdAt: new Date(),
+        createdAt: getFormattedTimestamp(),
       };
 
       const result = await collections.driversCol.insertOne(newDriver);
@@ -46,7 +47,7 @@ module.exports = (io) => {
 
       const result = await collections.driversCol.updateOne(
         { _id: new ObjectId(id) },
-        { $set: { name, phone, vehicle_plate, driver_type, updatedAt: new Date() } }
+        { $set: { name, phone, vehicle_plate, driver_type, updatedAt: getFormattedTimestamp() } }
       );
 
       if (result.matchedCount === 0) {
@@ -94,7 +95,7 @@ module.exports = (io) => {
       const updatePayload = {
         driver_id: _id.toString(),
         balance: sanitizedBalance,
-        updated_at: new Date(),
+        updated_at: getFormattedTimestamp(),
       };
 
       io.emit("wallet_updated", updatePayload);
@@ -144,7 +145,7 @@ module.exports = (io) => {
 
       await collections.driversCol.updateOne(
         { _id },
-        { $set: { fcm_token, last_token_update: new Date() } }
+        { $set: { fcm_token, last_token_update: getFormattedTimestamp() } }
       );
 
       res.json({ success: true });
