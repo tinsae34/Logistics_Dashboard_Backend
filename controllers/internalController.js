@@ -3,10 +3,12 @@ const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { updateDriverLocation } = require("../services/locationService");
+const { getFormattedTimestamp } = require("../utils/time");
+const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 module.exports = (io) => {
   // Receive status updates (accepted, picked_up, delivered) from Python Worker
-  const statusSync = async (req, res) => {
+    const statusSync = async (req, res) => {
     try {
       const { order_id, ...updates } = req.body;
       const _id = safeObjectId(order_id || req.body._id);
@@ -18,10 +20,14 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Invalid ID" });
       }
 
+      // Remove fields that should not be updated in the $set block (MongoDB immutability)
+      delete updates._id;
+      delete updates.order_id;
+
       // Update the database
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id },
-        { $set: { ...updates, updatedAt: new Date() } },
+        { $set: { ...updates, updatedAt: getFormattedTimestamp() } },
         { returnDocument: "after" }
       );
 
@@ -131,9 +137,8 @@ module.exports = (io) => {
         return res.status(404).json({ success: false, message: "Order not found in Database" });
       }
 
-      console.log(`Order Found! Forwarding to Python...`);
-      const PYTHON_URL = "https://driverappserver-production.up.railway.app/";
-      const response = await axios.post(PYTHON_URL, { delivery_id, driver_id });
+      console.log(`Order Found! Forwarding to Python: ${PYTHON_BACKEND_URL}/api/internal/notify_driver`);
+      const response = await axios.post(`${PYTHON_BACKEND_URL}/api/internal/notify_driver`, { delivery_id, driver_id });
 
       return res.json(response.data);
     } catch (error) {
@@ -166,7 +171,7 @@ module.exports = (io) => {
         {
           $set: {
             is_working_today: !!is_available,
-            last_availability_update: new Date()
+            last_availability_update: getFormattedTimestamp()
           }
         }
       );
