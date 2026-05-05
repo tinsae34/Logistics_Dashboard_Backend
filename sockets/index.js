@@ -3,7 +3,6 @@ const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/notificationService");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
-const { updateDriverLocation } = require("../services/locationService");
 
 /**
  * Register all Socket.IO event handlers.
@@ -164,13 +163,6 @@ function registerSocketHandlers(io) {
         console.error("❌ update_order_status error:", err);
         ack?.({ success: false });
       }
-    });
-
-    // 6. Driver location update
-    socket.on("update_location", async ({ driver_id, latitude, longitude }) => {
-      if (!driver_id || latitude == null || longitude == null) return;
-      const timestamp = Date.now();
-      await updateDriverLocation(io, driver_id, latitude, longitude, timestamp);
     });
 
     // 7. Handle Disconnect
