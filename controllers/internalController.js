@@ -131,6 +131,31 @@ module.exports = (io) => {
     }
   };
 
+  // Broadcast delivery to ALL online drivers (proxy to Python)
+  const broadcastToAllDrivers = async (req, res) => {
+    try {
+      const { delivery_id } = req.body;
+      if (!delivery_id) {
+        return res.status(400).json({ success: false, message: "Missing delivery_id" });
+      }
+
+      console.log(`📢 Broadcasting delivery ${delivery_id} to all online drivers...`);
+
+      const response = await axios.post(
+        `${PYTHON_BACKEND_URL}/api/internal/notify_all_drivers`,
+        { delivery_id },
+        { headers: { "X-Internal-Key": process.env.INTERNAL_KEY || "your-internal-key" } }
+      );
+
+      const count = response.data?.notified_count ?? 0;
+      console.log(`✅ Broadcast sent to ${count} drivers for delivery ${delivery_id}`);
+      return res.json({ success: true, notified_count: count });
+    } catch (error) {
+      console.error("❌ Broadcast to all drivers failed:", error.message);
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  };
+
   // Notify driver app proxy to Python
   const notifyDriverApp = async (req, res) => {
     try {
@@ -205,5 +230,6 @@ module.exports = (io) => {
   return {
     statusSync, driverStatusSync, driverLocation,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
+    broadcastToAllDrivers,
   };
 };

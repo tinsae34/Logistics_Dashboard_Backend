@@ -11,6 +11,7 @@ module.exports = (io) => {
   router.post("/api/notify_driver_app", ctrl.notifyDriverApp);
   router.post("/api/internal/sync-availability", ctrl.syncAvailability);
   router.post("/api/driver/:id/availability", ctrl.updateAvailability);
+  router.post("/api/internal/broadcast_all", ctrl.broadcastToAllDrivers);
 
   return router;
 };
