@@ -1,7 +1,8 @@
 const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
-const { sendPushNotification } = require("../services/firebaseService");
+const { sendPushNotification } = require("../services/notificationService");
+const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 const { updateDriverLocation } = require("../services/locationService");
 
 /**
@@ -97,7 +98,7 @@ function registerSocketHandlers(io) {
           while (attempt < MAX_RETRIES && !notified) {
             try {
               await axios.post(
-                "https://driverappserver-production.up.railway.app/api/internal/notify_driver",
+                `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
                 { driver_id, delivery_id: updatedOrder._id },
                 { timeout: 3000 }
               );

@@ -5,7 +5,13 @@ const { safeObjectId } = require("../utils/helpers");
 module.exports = (io) => {
   const getDrivers = async (req, res) => {
     try {
-      const drivers = await collections.driversCol.find({}).toArray();
+      const drivers = await collections.driversCol.find({}, {
+        projection: {
+          name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
+          driver_type: 1, last_token_update: 1, is_working_today: 1,
+          latitude: 1, longitude: 1, last_location_update: 1
+        }
+      }).toArray();
       res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
     } catch (err) {
       res.status(500).json({ error: "Failed to fetch drivers" });

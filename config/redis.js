@@ -1,7 +1,7 @@
 const { createClient } = require("redis");
 const { createAdapter } = require("@socket.io/redis-adapter");
 
-const REDIS_URL = process.env.REDIS_URL;
+const REDIS_URL = process.env.REDIS_URL || "redis://redis:6379";
 
 let pubClient = null;
 let subClient = null;
@@ -17,6 +17,7 @@ async function initRedis(io) {
   }
 
   try {
+    console.log(`📡 Connecting to Redis at: ${REDIS_URL}`);
     pubClient = createClient({ url: REDIS_URL });
     subClient = pubClient.duplicate();
 

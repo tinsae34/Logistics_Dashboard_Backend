@@ -1,10 +1,3 @@
-/**
- * Tolo Delivery Backend — Entry Point
- * 
- * Boots MongoDB, Redis, registers routes + sockets, starts HTTP server.
- * All business logic lives in /controllers, /services, /sockets, /workers.
- */
-
 const { app, server, io } = require("./app");
 const { initDb, collections } = require("./config/db");
 const { initRedis } = require("./config/redis");

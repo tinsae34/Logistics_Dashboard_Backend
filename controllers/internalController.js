@@ -1,15 +1,58 @@
 const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId } = require("../utils/helpers");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { updateDriverLocation } = require("../services/locationService");
+const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
+const { getPubClient } = require("../config/redis");
 
 module.exports = (io) => {
-  // Receive status updates from Python Worker
-  const statusSync = (req, res) => {
-    const { order_id, status, completed_at } = req.body;
-    io.emit("order_status_updated", { order_id, status, completed_at });
-    res.status(200).send("Synced");
+  // Receive status updates (accepted, picked_up, delivered) from Python Worker
+  const statusSync = async (req, res) => {
+    try {
+      const { order_id, ...updates } = req.body;
+      const _id = safeObjectId(order_id || req.body._id);
+
+      console.log(`🔌 Incoming status-sync from Python: ID=${order_id} Status=${updates.status}`);
+
+      if (!_id) {
+        console.error("❌ statusSync: Invalid Order ID provided");
+        return res.status(400).json({ error: "Invalid ID" });
+      }
+
+      // Remove fields that should not be updated in the $set block (MongoDB immutability)
+      delete updates._id;
+      delete updates.order_id;
+
+      // Update the database
+      const result = await collections.ordersCol.findOneAndUpdate(
+        { _id },
+        { $set: { ...updates, updatedAt: new Date() } },
+        { returnDocument: "after" }
+      );
+
+      // Handle both driver versions
+      const updatedDoc = (result && result.value) ? result.value : result;
+
+      if (updatedDoc) {
+        const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
+
+        // Use standard helpers to ensure matching payload structure
+        broadcastUpdate(io, sanitized);
+        emitStatusUpdate(io, sanitized);
+
+        console.log(`✅ Status Sync Success: ${order_id} -> ${updates.status}`);
+      } else {
+        console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
+        // Fallback: Notify dashboard even if DB update failed (could be race condition)
+        io.emit("order_status_updated", { ...updates, order_id: String(_id) });
+      }
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("❌ statusSync error:", err);
+      res.status(500).json({ error: "Sync failed" });
+    }
   };
 
   // Sync driver online/offline status from Python Backend
@@ -17,6 +60,8 @@ module.exports = (io) => {
     try {
       const { driver_id, is_online } = req.body;
       if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+
+      console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
 
       const _id = safeObjectId(driver_id);
       if (_id) {
@@ -39,8 +84,26 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
-      const timestamp = Date.now();
-      await updateDriverLocation(io, driver_id, latitude, longitude, timestamp);
+      const redis = getPubClient(); // add this import at the top of the file
+      const timestamp = new Date().toISOString();
+
+      if (redis) {
+        // Write directly to the hash snapshot — stream is unavailable
+        // (this endpoint is only called when Python's Redis publish fails)
+        const payload = JSON.stringify({ driver_id, latitude, longitude, updated_at: timestamp });
+        await redis.hSet("driver_locations", String(driver_id), payload);
+        // Keep TTL alive so get_all_driver_locations doesn't filter this driver out
+        await redis.set(`driver_location_ttl:${driver_id}`, "1", { EX: 60 });
+      }
+
+      // Still emit to dashboard directly since we're bypassing the stream
+      io.to("admin_room").emit("driver_location_update", {
+        driver_id: String(driver_id),
+        latitude,
+        longitude,
+        updated_at: timestamp,
+      });
+
       res.json({ success: true });
     } catch (err) {
       console.error("❌ /api/internal/driver-location error:", err);
@@ -92,9 +155,8 @@ module.exports = (io) => {
         return res.status(404).json({ success: false, message: "Order not found in Database" });
       }
 
-      console.log(`Order Found! Forwarding to Python...`);
-      const PYTHON_URL = "https://driverappserver-production.up.railway.app/";
-      const response = await axios.post(PYTHON_URL, { delivery_id, driver_id });
+      console.log(`Order Found! Forwarding to Python: ${PYTHON_BACKEND_URL}/api/internal/notify_driver`);
+      const response = await axios.post(`${PYTHON_BACKEND_URL}/api/internal/notify_driver`, { delivery_id, driver_id });
 
       return res.json(response.data);
     } catch (error) {
@@ -115,8 +177,34 @@ module.exports = (io) => {
     }
   };
 
+  // Update Driver Availability (Daily Check-in from Driver App)
+  const updateAvailability = async (req, res) => {
+    try {
+      const _id = safeObjectId(req.params.id);
+      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+      const { is_available } = req.body;
+      await collections.driversCol.updateOne(
+        { _id },
+        {
+          $set: {
+            is_working_today: !!is_available,
+            last_availability_update: new Date()
+          }
+        }
+      );
+
+      console.log(`✅ Driver ${req.params.id} availability updated: ${is_available}`);
+      io.emit("driver_availability_updated", { driver_id: req.params.id, is_available });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("updateAvailability error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+
   return {
     statusSync, driverStatusSync, driverLocation,
-    newOrderSync, notifyDriverApp, syncAvailability,
+    newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
   };
 };

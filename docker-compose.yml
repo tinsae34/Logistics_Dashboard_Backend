@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  # Main API + Socket.IO Backend
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tolo-backend
+    restart: always
+    ports:
+      - "8080:8080"
+    environment:
+      - NODE_ENV=production
+      - PORT=8080
+      - MONGO_URI=mongodb://mongodb:27017/tolo_delivery
+      - REDIS_URL=redis://redis:6379
+      # Add other environment variables here or use an env_file
+      # - FIREBASE_KEY=${FIREBASE_KEY}
+      # - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+    depends_on:
+      - mongodb
+      - redis
+    networks:
+      - tolo-network
+
+  # MongoDB Database
+  mongodb:
+    image: mongo:6.0
+    container_name: tolo-mongodb
+    restart: always
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - tolo-network
+
+  # Redis for Bus + Caching + Location Pub/Sub
+  redis:
+    image: redis:7-alpine
+    container_name: tolo-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    networks:
+      - tolo-network
+
+networks:
+  tolo-network:
+    driver: bridge
+
+volumes:
+  mongo-data:
+  redis-data:

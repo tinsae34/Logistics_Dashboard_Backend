@@ -1,10 +1,10 @@
 const { MongoClient } = require("mongodb");
 
-const MONGO_URI = process.env.MONGO_URI;
-const ORDERS_DB = process.env.ORDERS_DB;
-const ORDERS_COL = process.env.ORDERS_COL;
-const DRIVERS_DB = process.env.DRIVERS_DB;
-const DRIVERS_COL = process.env.DRIVERS_COL;
+const MONGO_URI = process.env.MONGO_URI || "mongodb://mongodb:27017/tolo_delivery";
+const ORDERS_DB = process.env.ORDERS_DB || "tolo_delivery";
+const ORDERS_COL = process.env.ORDERS_COL || "deliveries";
+const DRIVERS_DB = process.env.DRIVERS_DB || "tolo_delivery";
+const DRIVERS_COL = process.env.DRIVERS_COL || "drivers";
 
 // Shared collection references — populated after initDb()
 const collections = {
@@ -14,6 +14,7 @@ const collections = {
 };
 
 async function initDb() {
+  console.log(`📡 Connecting to MongoDB at: ${MONGO_URI}`);
   const client = new MongoClient(MONGO_URI);
   await client.connect();
 
@@ -30,7 +31,7 @@ async function initDb() {
   await collections.ordersCol.createIndex({ createdAt: -1 });
   await collections.driversCol.createIndex({ is_online: 1 });
 
-  console.log(" MongoDB connected (orders & drivers) — indexes ensured");
+  console.log(" ✅ MongoDB connected (orders & drivers) — indexes ensured");
 }
 
 module.exports = { initDb, collections };
