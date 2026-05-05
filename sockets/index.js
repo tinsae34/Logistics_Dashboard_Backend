@@ -1,7 +1,7 @@
 const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
-const { sendPushNotification } = require("../services/notificationService");
+const { sendPushNotification } = require("../services/firebaseService");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 /**
