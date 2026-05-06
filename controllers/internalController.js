@@ -180,7 +180,15 @@ module.exports = (io) => {
       }
 
       console.log(`Order Found! Forwarding to Python: ${PYTHON_BACKEND_URL}/api/internal/notify_driver`);
-      const response = await axios.post(`${PYTHON_BACKEND_URL}/api/internal/notify_driver`, { delivery_id, driver_id });
+      const response = await axios.post(
+        `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
+        { delivery_id, driver_id },
+        {
+          // ✅ Internal key is read server-side from env — never exposed to the browser
+          headers: { "x-internal-key": process.env.INTERNAL_KEY || "" },
+          timeout: 10000,
+        }
+      );
 
       return res.json(response.data);
     } catch (error) {

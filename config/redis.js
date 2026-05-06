@@ -1,43 +1,35 @@
 const { createClient } = require("redis");
 const { createAdapter } = require("@socket.io/redis-adapter");
 
-const REDIS_URL = process.env.REDIS_URL || "redis://redis:6379";
+const REDIS_URL = process.env.REDIS_URL;
 
-let pubClient = null;
-let subClient = null;
+let pubClient;
+let subClient;
 
-/**
- * Initialize Redis clients and wire Socket.IO adapter.
- * @param {import("socket.io").Server} io
- */
 async function initRedis(io) {
   if (!REDIS_URL) {
-    console.log("⚠️ REDIS_URL not set — running without Redis");
+    console.log("⚠️ Redis disabled");
     return;
   }
 
   try {
-    console.log(`📡 Connecting to Redis at: ${REDIS_URL}`);
+    console.log("📡 Connecting Redis...");
+
     pubClient = createClient({ url: REDIS_URL });
     subClient = pubClient.duplicate();
 
-    await Promise.all([pubClient.connect(), subClient.connect()]);
+    pubClient.on("error", (err) => console.error("Redis pub error:", err));
+    subClient.on("error", (err) => console.error("Redis sub error:", err));
 
-    // Wire Socket.IO adapter so rooms/events work across instances
+    await pubClient.connect();
+    await subClient.connect();
+
+    // ✅ ONLY PURPOSE: Socket.IO scaling
     io.adapter(createAdapter(pubClient, subClient));
-    console.log("✅ Socket.IO Redis Adapter connected.");
 
-    // Subscribe to location channel published by Python and other instances
-    subClient.subscribe("driver_location", (message) => {
-      try {
-        const data = JSON.parse(message);
-        io.emit("driver_location_updated", data);
-      } catch (e) {
-        console.error("❌ Redis sub message parse error:", e);
-      }
-    });
+    console.log("✅ Socket.IO Redis adapter active");
   } catch (err) {
-    console.error("⚠️ Redis Setup Error:", err);
+    console.error("❌ Redis init failed:", err);
     pubClient = null;
     subClient = null;
   }
@@ -47,4 +39,7 @@ function getPubClient() {
   return pubClient;
 }
 
-module.exports = { initRedis, getPubClient, REDIS_URL };
+module.exports = {
+  initRedis,
+  getPubClient,
+};
