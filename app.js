@@ -9,11 +9,11 @@ const { errorHandler } = require("./middleware/errorMiddleware");
 require("dotenv").config();
 
 const app = express();
-app.set("trust proxy", 1); // Trust the first proxy (e.g. Railway, Heroku, Nginx)
+app.set("trust proxy", 1); 
 
 app.use(helmet());
 app.use(cors({
-    origin: "https://your-frontend-url.railway.app",
+    origin: "https://front1-production-a03b.up.railway.app/",
     methods: ["GET", "POST", "PUT", "DELETE"],
     credentials: true
 }));
