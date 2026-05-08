@@ -4,13 +4,10 @@ const { authenticateDriver } = require("../middleware/authMiddleware");
 
 const router = Router();
 
-// Protect all routes
-router.use(authenticateDriver);
-
-router.get("/api/analytics/detailed", ctrl.getDetailedAnalytics);
-router.get("/api/export/master-report", ctrl.exportMasterReport);
-router.get("/api/export/daily-report", ctrl.exportDailyReport);
-router.get("/api/export/drivers-report", ctrl.exportDriversReport);
-router.get("/api/export/customers-report", ctrl.exportCustomersReport);
+router.get("/api/analytics/detailed", authenticateDriver, ctrl.getDetailedAnalytics);
+router.get("/api/export/master-report", authenticateDriver, ctrl.exportMasterReport);
+router.get("/api/export/daily-report", authenticateDriver, ctrl.exportDailyReport);
+router.get("/api/export/drivers-report", authenticateDriver, ctrl.exportDriversReport);
+router.get("/api/export/customers-report", authenticateDriver, ctrl.exportCustomersReport);
 
 module.exports = router;

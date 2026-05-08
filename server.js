@@ -22,14 +22,15 @@ const PORT = process.env.PORT || 5001;
   // 2. Connect Redis + wire Socket.IO adapter
   await initRedis(io);
 
-  // 3. Register HTTP routes
-  app.use(orderRoutes);
-  app.use(driverRoutes);
-  app.use(smsRoutes);
-  app.use(telegramRoutes);
-  app.use(analyticsRoutes);
+  // 3. Register HTTP routes - Order matters, but we now use explicit protection
+  // to prevent middleware leakage.
   app.use(authRoutes);
   app.use(internalRoutes);
+  app.use(smsRoutes);
+  app.use(telegramRoutes);
+  app.use(orderRoutes);
+  app.use(driverRoutes);
+  app.use(analyticsRoutes);
 
   // 4. Register Socket.IO handlers
   registerSocketHandlers(io);

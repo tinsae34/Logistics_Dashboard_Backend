@@ -6,11 +6,8 @@ module.exports = (io) => {
   const { authenticateDriver } = require("../middleware/authMiddleware");
   const { authLimiter } = require("../middleware/rateLimitMiddleware");
 
-  // Protect all routes
-  router.use(authenticateDriver);
-
-  router.get("/api/drivers", ctrl.getDrivers);
-  router.post("/api/drivers/add", authLimiter, ctrl.addDriver); // Registering new driver
+  router.get("/api/drivers", authenticateDriver, ctrl.getDrivers);
+  router.post("/api/drivers/add", authenticateDriver, authLimiter, ctrl.addDriver); // Registering new driver
 
   // Protected routes
   router.put("/api/drivers/edit/:id", authenticateDriver, ctrl.editDriver);
