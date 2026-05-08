@@ -11,6 +11,7 @@ const collections = {
   ordersCol: null,
   driversCol: null,
   usersCol: null,
+  loginLogsCol: null,
 };
 
 async function initDb() {
@@ -21,6 +22,7 @@ async function initDb() {
   const ordersDB = client.db(ORDERS_DB);
   collections.ordersCol = ordersDB.collection(ORDERS_COL);
   collections.usersCol = ordersDB.collection("users");
+  collections.loginLogsCol = ordersDB.collection("login_logs");
 
   const driversDB = client.db(DRIVERS_DB);
   collections.driversCol = driversDB.collection(DRIVERS_COL);
