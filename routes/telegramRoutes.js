@@ -4,9 +4,6 @@ const { authenticateInternal } = require("../middleware/authMiddleware");
 
 const router = Router();
 
-// Protect with internal key
-router.use(authenticateInternal);
-
-router.post("/api/send_telegram", sendTelegram);
+router.post("/api/send_telegram", authenticateInternal, sendTelegram);
 
 module.exports = router;

@@ -5,17 +5,14 @@ module.exports = (io) => {
   const ctrl = require("../controllers/internalController")(io);
   const { authenticateInternal } = require("../middleware/authMiddleware");
 
-  // Protect all routes in this file
-  router.use(authenticateInternal);
-
-  router.post("/api/status-sync", ctrl.statusSync);
-  router.post("/api/internal/driver-status-sync", ctrl.driverStatusSync);
-  router.post("/api/internal/driver-location", ctrl.driverLocation);
-  router.post("/api/internal/new_order_sync", ctrl.newOrderSync);
-  router.post("/api/notify_driver_app", ctrl.notifyDriverApp);
-  router.post("/api/internal/sync-availability", ctrl.syncAvailability);
-  router.post("/api/driver/:id/availability", ctrl.updateAvailability);
-  router.post("/api/internal/broadcast_all", ctrl.broadcastToAllDrivers);
+  router.post("/api/status-sync", authenticateInternal, ctrl.statusSync);
+  router.post("/api/internal/driver-status-sync", authenticateInternal, ctrl.driverStatusSync);
+  router.post("/api/internal/driver-location", authenticateInternal, ctrl.driverLocation);
+  router.post("/api/internal/new_order_sync", authenticateInternal, ctrl.newOrderSync);
+  router.post("/api/notify_driver_app", authenticateInternal, ctrl.notifyDriverApp);
+  router.post("/api/internal/sync-availability", authenticateInternal, ctrl.syncAvailability);
+  router.post("/api/driver/:id/availability", authenticateInternal, ctrl.updateAvailability);
+  router.post("/api/internal/broadcast_all", authenticateInternal, ctrl.broadcastToAllDrivers);
 
   return router;
 };
