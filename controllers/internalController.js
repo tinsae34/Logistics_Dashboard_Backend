@@ -64,10 +64,17 @@ module.exports = (io) => {
 
       const _id = safeObjectId(driver_id);
       if (_id) {
-        await collections.driversCol.updateOne({ _id }, { $set: { is_online } });
+        const updateFields = { is_online };
+        // When going offline, also clear availability so the dashboard reflects it
+        if (!is_online) updateFields.is_working_today = false;
+        await collections.driversCol.updateOne({ _id }, { $set: updateFields });
       }
 
       io.emit("driver_status_updated", { driver_id, is_online });
+      // Also emit availability update when going offline
+      if (!is_online) {
+        io.emit("driver_availability_updated", { driver_id, is_available: false });
+      }
       res.json({ success: true });
     } catch (err) {
       console.error("driver-status-sync error:", err);
@@ -197,10 +204,22 @@ module.exports = (io) => {
     }
   };
 
-  // Sync availability from Python Backend
+  // Sync availability from Python Backend — persists to DB so refreshes show correct state
   const syncAvailability = async (req, res) => {
     try {
       const { driver_id, is_available } = req.body;
+      if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+
+      console.log(`📋 Availability Sync: ${driver_id} -> ${is_available ? 'WORKING' : 'OFF'}`);
+
+      const _id = safeObjectId(driver_id);
+      if (_id) {
+        await collections.driversCol.updateOne(
+          { _id },
+          { $set: { is_working_today: !!is_available, last_availability_update: new Date() } }
+        );
+      }
+
       io.emit("driver_availability_updated", { driver_id, is_available });
       res.json({ success: true });
     } catch (err) {
