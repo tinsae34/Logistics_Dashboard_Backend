@@ -3,16 +3,18 @@ const { Router } = require("express");
 module.exports = (io) => {
   const router = Router();
   const ctrl = require("../controllers/driverController")(io);
-  const { authenticateDriver } = require("../middleware/authMiddleware");
+  const { authenticate, authenticateDriver } = require("../middleware/authMiddleware");
   const { authLimiter } = require("../middleware/rateLimitMiddleware");
 
-  router.get("/api/drivers", authenticateDriver, ctrl.getDrivers);
-  router.post("/api/drivers/add", authenticateDriver, authLimiter, ctrl.addDriver); // Registering new driver
+  router.get("/api/drivers", authenticate, ctrl.getDrivers);
+  router.post("/api/drivers/add", authenticate, authLimiter, ctrl.addDriver);
 
-  // Protected routes
-  router.put("/api/drivers/edit/:id", authenticateDriver, ctrl.editDriver);
-  router.delete("/api/drivers/:id", authenticateDriver, ctrl.deleteDriver);
-  router.post("/api/drivers/wallet/update", authenticateDriver, ctrl.walletUpdate);
+  // Protected Admin routes
+  router.put("/api/drivers/edit/:id", authenticate, ctrl.editDriver);
+  router.delete("/api/drivers/:id", authenticate, ctrl.deleteDriver);
+  router.post("/api/drivers/wallet/update", authenticate, ctrl.walletUpdate);
+
+  // Driver-only routes
   router.get("/api/drivers/wallet/balance/:id", authenticateDriver, ctrl.walletBalance);
   router.post("/api/drivers/register-token", authenticateDriver, ctrl.registerToken);
 
