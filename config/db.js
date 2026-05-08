@@ -14,7 +14,7 @@ const collections = {
 };
 
 async function initDb() {
-  console.log(`📡 Connecting to MongoDB at: ${MONGO_URI}`);
+  console.log(`📡 Connecting to MongoDB`);
   const client = new MongoClient(MONGO_URI);
   await client.connect();
 
