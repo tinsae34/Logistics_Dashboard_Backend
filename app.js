@@ -12,15 +12,10 @@ const app = express();
 app.set("trust proxy", 1); // Trust the first proxy (e.g. Railway, Heroku, Nginx)
 
 app.use(helmet({
-  crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
-  contentSecurityPolicy: false, // Disable CSP to prevent Socket.IO/CORS issues in diverse environments
+  crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" } // Required for Google OAuth popup
 }));
-
-// More flexible CORS — allows all origins in development, specific one in production if set
-const allowedOrigin = process.env.FRONTEND_URL || true; // true allows any origin with credentials
-
 app.use(cors({
-    origin: allowedOrigin,
+    origin: "https://front1-production-a03b.up.railway.app", // No trailing slash
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     credentials: true
 }));
@@ -29,13 +24,7 @@ app.use(express.json());
 app.use(apiLimiter);
 
 const server = http.createServer(app);
-const io = new Server(server, { 
-  cors: { 
-    origin: allowedOrigin,
-    credentials: true,
-    methods: ["GET", "POST"]
-  } 
-});
+const io = new Server(server, { cors: { origin: "https://front1-production-a03b.up.railway.app", credentials: true } });
 
 app.use(errorHandler);
 

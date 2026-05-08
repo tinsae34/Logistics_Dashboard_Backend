@@ -13,19 +13,14 @@ function registerSocketHandlers(io) {
   // Authentication Middleware for Sockets
   io.use((socket, next) => {
     const token = socket.handshake.auth.token;
-    if (!token) {
-      console.warn("⚠️ Socket Auth: No token provided for socket", socket.id);
-      return next(new Error("Authentication error: No token provided"));
-    }
+    if (!token) return next(new Error("Authentication error: No token provided"));
 
     try {
-      // Use fallback to match authMiddleware.js logic
-      const secret = process.env.JWT_SECRET || "your-default-secret";
-      const decoded = jwt.verify(token, secret);
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
       socket.user = decoded; // userId, email, role
       next();
     } catch (err) {
-      console.error("❌ Socket Auth Error for", socket.id, ":", err.message);
+      console.error("Socket Auth Error:", err.message);
       next(new Error("Authentication error: Invalid token"));
     }
   });
@@ -38,6 +33,11 @@ function registerSocketHandlers(io) {
       if (!driverId) return;
       socket.join(driverId);
       console.log(` Driver joined room: ${driverId}`);
+    });
+
+    socket.on("join_admin_room", () => {
+      socket.join("admin_room");
+      console.log(` Admin joined room: ${socket.id}`);
     });
 
     // 2. Handle New Order Broadcast

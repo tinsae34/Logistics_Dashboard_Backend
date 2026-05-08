@@ -13,9 +13,6 @@ module.exports = (io) => {
   router.post("/api/internal/sync-availability", authenticateInternal, ctrl.syncAvailability);
   router.post("/api/driver/:id/availability", authenticateDriver, ctrl.updateAvailability);
   router.post("/api/internal/broadcast_all", authenticate, ctrl.broadcastToAllDrivers);
-  // Public test endpoint — open in browser to verify socket pipeline (no auth)
-  router.get("/api/internal/test-broadcast", ctrl.testBroadcast);
-  router.post("/api/internal/test-broadcast", ctrl.testBroadcast);
 
   return router;
 };

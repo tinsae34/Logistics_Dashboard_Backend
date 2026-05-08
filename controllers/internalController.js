@@ -12,7 +12,7 @@ module.exports = (io) => {
       const { order_id, ...updates } = req.body;
       const _id = safeObjectId(order_id || req.body._id);
 
-      console.log(`🔌 [statusSync] RECEIVED — ID=${order_id} Status=${updates.status} Body=`, JSON.stringify(req.body));
+      console.log(`🔌 Incoming status-sync from Python: ID=${order_id} Status=${updates.status}`);
 
       if (!_id) {
         console.error("❌ statusSync: Invalid Order ID provided");
@@ -36,12 +36,14 @@ module.exports = (io) => {
       if (updatedDoc) {
         const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
 
+        // Use standard helpers to ensure matching payload structure
         broadcastUpdate(io, sanitized);
         emitStatusUpdate(io, sanitized);
 
-        console.log(`✅ [statusSync] Broadcast sent: order ${order_id} → ${updates.status}. Connected sockets: ${io.engine.clientsCount}`);
+        console.log(`✅ Status Sync Success: ${order_id} -> ${updates.status}`);
       } else {
-        console.warn(`⚠️ [statusSync] Order ${order_id} NOT FOUND in DB. Emitting lightweight event.`);
+        console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
+        // Fallback: Notify dashboard even if DB update failed (could be race condition)
         io.emit("order_status_updated", { ...updates, order_id: String(_id) });
       }
 
@@ -51,22 +53,6 @@ module.exports = (io) => {
       res.status(500).json({ error: "Sync failed" });
     }
   };
-
-  // Test endpoint — verify socket pipeline is alive
-  const testBroadcast = async (req, res) => {
-    const payload = { message: "test_broadcast", timestamp: new Date().toISOString() };
-    console.log(`🧪 [testBroadcast] Emitting to ${io.engine.clientsCount} connected client(s)`);
-    io.emit("test_broadcast", payload);
-    if (req.body?.order_id) {
-      io.emit("order_status_updated", {
-        order_id: req.body.order_id,
-        _id: req.body.order_id,
-        status: req.body.status || "accepted",
-      });
-    }
-    res.json({ success: true, connected_sockets: io.engine.clientsCount, payload });
-  };
-
 
   // Sync driver online/offline status from Python Backend
   const driverStatusSync = async (req, res) => {
@@ -271,6 +257,6 @@ module.exports = (io) => {
   return {
     statusSync, driverStatusSync, driverLocation,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
-    broadcastToAllDrivers, testBroadcast,
+    broadcastToAllDrivers,
   };
 };
