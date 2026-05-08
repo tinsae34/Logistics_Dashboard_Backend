@@ -9,6 +9,8 @@ const { errorHandler } = require("./middleware/errorMiddleware");
 require("dotenv").config();
 
 const app = express();
+app.set("trust proxy", 1); // Trust the first proxy (e.g. Railway, Heroku, Nginx)
+
 app.use(helmet());
 app.use(cors());
 app.use(express.json());
