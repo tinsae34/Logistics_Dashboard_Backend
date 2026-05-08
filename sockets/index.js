@@ -35,11 +35,6 @@ function registerSocketHandlers(io) {
       console.log(` Driver joined room: ${driverId}`);
     });
 
-    socket.on("join_admin_room", () => {
-      socket.join("admin_room");
-      console.log(` Admin joined room: ${socket.id}`);
-    });
-
     // 2. Handle New Order Broadcast
     socket.on("new_order", async (order) => {
       try {
