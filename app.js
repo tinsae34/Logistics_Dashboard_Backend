@@ -12,7 +12,12 @@ const app = express();
 app.set("trust proxy", 1); // Trust the first proxy (e.g. Railway, Heroku, Nginx)
 
 app.use(helmet());
-app.use(cors());
+app.use(cors({
+    origin: "https://your-frontend-url.railway.app",
+    methods: ["GET", "POST", "PUT", "DELETE"],
+    credentials: true
+}));
+
 app.use(express.json());
 app.use(apiLimiter);
 
