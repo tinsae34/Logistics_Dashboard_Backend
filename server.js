@@ -10,6 +10,7 @@ const driverRoutes = require("./routes/driverRoutes")(io);
 const smsRoutes = require("./routes/smsRoutes");
 const telegramRoutes = require("./routes/telegramRoutes");
 const analyticsRoutes = require("./routes/analyticsRoutes");
+const authRoutes = require("./routes/authRoutes");
 const internalRoutes = require("./routes/internalRoutes")(io);
 
 const PORT = process.env.PORT || 5001;
@@ -27,6 +28,7 @@ const PORT = process.env.PORT || 5001;
   app.use(smsRoutes);
   app.use(telegramRoutes);
   app.use(analyticsRoutes);
+  app.use(authRoutes);
   app.use(internalRoutes);
 
   // 4. Register Socket.IO handlers
