@@ -3,6 +3,10 @@ const { Router } = require("express");
 module.exports = (io) => {
   const router = Router();
   const ctrl = require("../controllers/internalController")(io);
+  const { authenticateInternal } = require("../middleware/authMiddleware");
+
+  // Protect all routes in this file
+  router.use(authenticateInternal);
 
   router.post("/api/status-sync", ctrl.statusSync);
   router.post("/api/internal/driver-status-sync", ctrl.driverStatusSync);

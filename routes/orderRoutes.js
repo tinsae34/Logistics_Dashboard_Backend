@@ -3,6 +3,10 @@ const { Router } = require("express");
 module.exports = (io) => {
   const router = Router();
   const ctrl = require("../controllers/orderController")(io);
+  const { authenticateDriver } = require("../middleware/authMiddleware");
+
+  // Protect all routes
+  router.use(authenticateDriver);
 
   router.get("/api/deliveries", ctrl.getDeliveries);
   router.get("/api/referrals", ctrl.getReferrals);

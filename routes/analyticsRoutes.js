@@ -1,7 +1,11 @@
 const { Router } = require("express");
 const ctrl = require("../controllers/analyticsController");
+const { authenticateDriver } = require("../middleware/authMiddleware");
 
 const router = Router();
+
+// Protect all routes
+router.use(authenticateDriver);
 
 router.get("/api/analytics/detailed", ctrl.getDetailedAnalytics);
 router.get("/api/export/master-report", ctrl.exportMasterReport);
