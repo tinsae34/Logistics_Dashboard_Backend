@@ -24,7 +24,8 @@ const authenticateDriver = (req, res, next) => {
  */
 const authenticateInternal = (req, res, next) => {
   const internalKey = req.headers["x-internal-key"];
-  const secretKey = process.env.INTERNAL_KEY || "your-internal-key";
+  // Accept either name so Python (INTERNAL_SECRET_KEY) and Node (INTERNAL_KEY) always agree
+  const secretKey = process.env.INTERNAL_KEY || process.env.INTERNAL_SECRET_KEY || "your-internal-key";
 
   if (!internalKey || internalKey !== secretKey) {
     return res.status(403).json({ error: "Access denied. Invalid internal key." });
