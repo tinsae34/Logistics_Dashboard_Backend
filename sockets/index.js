@@ -3,7 +3,7 @@ const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/firebaseService");
-const PYTHON_BACKEND_URL = "https://driverappserver-production.up.railway.app";
+const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 /**
  * Register all Socket.IO event handlers.
@@ -128,7 +128,7 @@ function registerSocketHandlers(io) {
                 `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
                 { driver_id, delivery_id: updatedOrder._id },
                 { 
-                  headers: { "x-internal-key": "tolo_internal_secret_2024" },
+                  headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
                   timeout: 3000 
                 }
               );

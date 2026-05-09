@@ -2,7 +2,7 @@ const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
-const PYTHON_BACKEND_URL = "https://driverappserver-production.up.railway.app";
+const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 const { getPubClient } = require("../config/redis");
 
 module.exports = (io) => {
@@ -165,7 +165,7 @@ module.exports = (io) => {
       const response = await axios.post(
         `${PYTHON_BACKEND_URL}/api/internal/notify_all_drivers`,
         { delivery_id },
-        { headers: { "x-internal-key": "tolo_internal_secret_2024" } }
+        { headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" } }
       );
 
       const count = response.data?.notified_count ?? 0;
@@ -205,7 +205,7 @@ module.exports = (io) => {
         `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
         { delivery_id, driver_id },
         {
-          headers: { "x-internal-key": "tolo_internal_secret_2024" },
+          headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
           timeout: 10000,
         }
       );

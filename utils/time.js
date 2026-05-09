@@ -22,7 +22,7 @@ const parseTimestamp = (ts) => {
  */
 const getAddisTime = () => {
   const now = new Date();
-  const formatter = new Intl.DateTimeFormat("en-GB", {
+  const formatter = new Intl.DateTimeFormat("en-US", { // Using en-US for better AM/PM parts support
     timeZone: "Africa/Addis_Ababa",
     year: "numeric",
     month: "2-digit",
@@ -30,7 +30,7 @@ const getAddisTime = () => {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
+    hour12: true,
   });
 
   const parts = formatter.formatToParts(now);
@@ -39,9 +39,12 @@ const getAddisTime = () => {
     d[type] = value;
   });
 
-  const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`;
-  const localDateStr = `${d.year}-${d.month}-${d.day}T${d.hour}:${d.minute}:${d.second}.000Z`;
-  const createdAt = new Date(localDateStr);
+  // Timestamp for display in the dashboard
+  const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second} ${d.dayPeriod || ""}`;
+
+  // createdAt for DB sorting (keep ISO format for consistency)
+  // Note: We reconstruct local ISO string for DB if needed, but usually Date() is enough.
+  const createdAt = now;
 
   return { timestamp, createdAt };
 };

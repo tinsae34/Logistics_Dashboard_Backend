@@ -24,7 +24,7 @@ const authenticateDriver = (req, res, next) => {
  */
 const authenticateInternal = (req, res, next) => {
   const internalKey = req.headers["x-internal-key"];
-  const secretKey = "tolo_internal_secret_2024";
+  const secretKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
 
   if (!internalKey || internalKey !== secretKey) {
     console.warn(`🔒 Internal Auth Failed: Expected ${secretKey}, got ${internalKey}`);

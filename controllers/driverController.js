@@ -107,7 +107,7 @@ module.exports = (io) => {
           "https://driverappserver-production.up.railway.app/api/internal/wallet_update",
           { driver_id: _id.toString(), balance: sanitizedBalance },
           { 
-            headers: { "x-internal-key": "tolo_internal_secret_2024" },
+            headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
             timeout: 3000 
           }
         );
