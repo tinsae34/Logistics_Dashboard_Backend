@@ -40,7 +40,7 @@ const getAddisTime = () => {
   });
 
   // Timestamp for display in the dashboard
-  const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second} ${d.dayPeriod || ""}`;
+  const timestamp = `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`;
 
   // createdAt for DB sorting (keep ISO format for consistency)
   // Note: We reconstruct local ISO string for DB if needed, but usually Date() is enough.
