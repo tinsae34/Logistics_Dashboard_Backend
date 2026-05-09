@@ -12,7 +12,8 @@ module.exports = (io) => {
       const { order_id, ...updates } = req.body;
       const _id = safeObjectId(order_id || req.body._id);
 
-      console.log(`🔌 Incoming status-sync from Python: ID=${order_id} Status=${updates.status}`);
+      console.log(`🔌 [StatusSync] Incoming: ID=${order_id || req.body._id} Status=${updates.status}`);
+      console.log(`   Headers: x-internal-key=${req.headers["x-internal-key"] ? 'PRESENT' : 'MISSING'}`);
 
       if (!_id) {
         console.error("❌ statusSync: Invalid Order ID provided");
@@ -58,9 +59,12 @@ module.exports = (io) => {
   const driverStatusSync = async (req, res) => {
     try {
       const { driver_id, is_online } = req.body;
-      if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+      if (!driver_id) {
+        console.error("❌ [DriverStatusSync] Missing driver_id");
+        return res.status(400).json({ error: "Missing driver_id" });
+      }
 
-      console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
+      console.log(`📡 [DriverStatusSync] ID=${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
 
       const _id = safeObjectId(driver_id);
       if (_id) {
