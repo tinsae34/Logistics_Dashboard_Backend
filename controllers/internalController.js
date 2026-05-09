@@ -260,9 +260,11 @@ module.exports = (io) => {
     }
   };
 
+  const ping = (req, res) => res.json({ success: true, message: "Node.js Sync Server is alive" });
+
   return {
     statusSync, driverStatusSync, driverLocation,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
-    broadcastToAllDrivers,
+    broadcastToAllDrivers, ping,
   };
 };

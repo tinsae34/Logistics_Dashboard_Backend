@@ -13,6 +13,7 @@ module.exports = (io) => {
   router.post("/api/internal/sync-availability", authenticateInternal, ctrl.syncAvailability);
   router.post("/api/driver/:id/availability", authenticateDriver, ctrl.updateAvailability);
   router.post("/api/internal/broadcast_all", authenticate, ctrl.broadcastToAllDrivers);
+  router.get("/api/internal/ping", ctrl.ping);
 
   return router;
 };
