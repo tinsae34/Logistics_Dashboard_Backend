@@ -70,11 +70,12 @@ module.exports = (io) => {
         await collections.driversCol.updateOne({ _id }, { $set: updateFields });
       }
 
-      io.emit("driver_status_updated", { driver_id, is_online });
+      io.emit("driver_status_updated", { driver_id: String(driver_id), is_online });
       // Also emit availability update when going offline
       if (!is_online) {
-        io.emit("driver_availability_updated", { driver_id, is_available: false });
+        io.emit("driver_availability_updated", { driver_id: String(driver_id), is_available: false });
       }
+      console.log(`✅ Driver Status Sync Success: ${driver_id} (${is_online ? 'ON' : 'OFF'})`);
       res.json({ success: true });
     } catch (err) {
       console.error("driver-status-sync error:", err);
@@ -220,7 +221,8 @@ module.exports = (io) => {
         );
       }
 
-      io.emit("driver_availability_updated", { driver_id, is_available });
+      io.emit("driver_availability_updated", { driver_id: String(driver_id), is_available });
+      console.log(`✅ Availability Sync Success: ${driver_id} -> ${is_available}`);
       res.json({ success: true });
     } catch (err) {
       console.error("sync-availability error:", err);
