@@ -260,16 +260,8 @@ module.exports = (io) => {
 
       const order = await collections.ordersCol.findOne({ _id });
 
-      const eventData = {
-        order_id: _id.toString(),
-        status: "accepted",
-        assigned_driver_id: driver_id,
-        accepted_at: new Date()
-      };
-
       console.log(`✅ Order ${_id} accepted by driver ${driver_id}`);
-      console.log(`📡 Emitting order_status_updated:`, eventData);
-      io.emit("order_status_updated", eventData);
+      io.emit("order_status_updated", { order_id: _id.toString(), status: "accepted", assigned_driver_id: driver_id });
 
       res.json({ success: true });
     } catch (err) {
@@ -293,15 +285,8 @@ module.exports = (io) => {
         }
       );
 
-      const eventData = {
-        order_id: _id.toString(),
-        status: "picked_up",
-        picked_up_at: new Date()
-      };
-
       console.log(`📦 Order ${_id} picked up`);
-      console.log(`📡 Emitting order_status_updated:`, eventData);
-      io.emit("order_status_updated", eventData);
+      io.emit("order_status_updated", { order_id: _id.toString(), status: "picked_up" });
 
       res.json({ success: true });
     } catch (err) {
@@ -325,15 +310,8 @@ module.exports = (io) => {
         }
       );
 
-      const eventData = {
-        order_id: _id.toString(),
-        status: "delivered",
-        completed_at: new Date()
-      };
-
       console.log(`✅ Order ${_id} completed`);
-      console.log(`📡 Emitting order_status_updated:`, eventData);
-      io.emit("order_status_updated", eventData);
+      io.emit("order_status_updated", { order_id: _id.toString(), status: "delivered" });
 
       res.json({ success: true });
     } catch (err) {

@@ -37,7 +37,6 @@ module.exports = (io) => {
         const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
 
         // Use standard helpers to ensure matching payload structure
-        console.log(`📡 Emitting order updates to ${io.engine.clientsCount} clients for order ${order_id}`);
         broadcastUpdate(io, sanitized);
         emitStatusUpdate(io, sanitized);
 
@@ -45,9 +44,7 @@ module.exports = (io) => {
       } else {
         console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
         // Fallback: Notify dashboard even if DB update failed (could be race condition)
-        const fallbackData = { ...updates, order_id: String(_id) };
-        console.log(`📡 Emitting fallback order_status_updated:`, fallbackData);
-        io.emit("order_status_updated", fallbackData);
+        io.emit("order_status_updated", { ...updates, order_id: String(_id) });
       }
 
       res.json({ success: true });
@@ -73,15 +70,10 @@ module.exports = (io) => {
         await collections.driversCol.updateOne({ _id }, { $set: updateFields });
       }
 
-      const eventData = { driver_id, is_online };
-      console.log(`📡 Emitting driver_status_updated to ${io.engine.clientsCount} clients:`, eventData);
-      io.emit("driver_status_updated", eventData);
-
+      io.emit("driver_status_updated", { driver_id, is_online });
       // Also emit availability update when going offline
       if (!is_online) {
-        const availData = { driver_id, is_available: false };
-        console.log(`📡 Emitting driver_availability_updated:`, availData);
-        io.emit("driver_availability_updated", availData);
+        io.emit("driver_availability_updated", { driver_id, is_available: false });
       }
       res.json({ success: true });
     } catch (err) {
