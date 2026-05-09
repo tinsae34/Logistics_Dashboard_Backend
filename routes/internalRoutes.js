@@ -5,7 +5,7 @@ module.exports = (io) => {
   const ctrl = require("../controllers/internalController")(io);
   const { authenticateInternal, authenticateDriver, authenticate } = require("../middleware/authMiddleware");
 
-  router.post("/api/status-sync", authenticateInternal, ctrl.statusSync);
+  router.post("/api/internal/status-sync", authenticateInternal, ctrl.statusSync);
   router.post("/api/internal/driver-status-sync", authenticateInternal, ctrl.driverStatusSync);
   router.post("/api/internal/driver-location", authenticateInternal, ctrl.driverLocation);
   router.post("/api/internal/new_order_sync", authenticateInternal, ctrl.newOrderSync);

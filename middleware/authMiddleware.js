@@ -24,9 +24,10 @@ const authenticateDriver = (req, res, next) => {
  */
 const authenticateInternal = (req, res, next) => {
   const internalKey = req.headers["x-internal-key"];
-  const secretKey = process.env.INTERNAL_KEY || "your-internal-key";
+  const secretKey = "tolo_internal_secret_2024";
 
   if (!internalKey || internalKey !== secretKey) {
+    console.warn(`🔒 Internal Auth Failed: Expected ${secretKey}, got ${internalKey}`);
     return res.status(403).json({ error: "Access denied. Invalid internal key." });
   }
   next();
