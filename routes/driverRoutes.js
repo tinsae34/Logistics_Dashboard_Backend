@@ -17,7 +17,6 @@ module.exports = (io) => {
   // Driver-only routes
   router.get("/api/drivers/wallet/balance/:id", authenticateDriver, ctrl.walletBalance);
   router.post("/api/drivers/register-token", authenticateDriver, ctrl.registerToken);
-  router.post("/api/driver/:id/status", authenticateDriver, ctrl.updateStatus);
 
   return router;
 };
