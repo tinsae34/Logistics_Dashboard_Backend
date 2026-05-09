@@ -97,16 +97,6 @@ module.exports = (io) => {
       const order = result.value || result;
       const sanitizedOrder = { ...order, _id: order._id.toString() };
 
-      // NOTIFY PYTHON: If status changed via dashboard, driver app needs to know
-      try {
-        const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
-        await axios.post(
-          `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
-          { delivery_id: sanitizedOrder._id, status: sanitizedOrder.status },
-          { headers: { "x-internal-key": process.env.INTERNAL_KEY || "e2120ac2ed5c147e985a36ac0db68b11295786c099587a478f15b6c9ab7797cc" }, timeout: 5000 }
-        ).catch(e => console.warn("Python notify failed (status):", e.message));
-      } catch (err) {}
-
       broadcastUpdate(io, sanitizedOrder);
       emitStatusUpdate(io, sanitizedOrder);
       res.json(sanitizedOrder);
@@ -178,16 +168,6 @@ module.exports = (io) => {
 
       const updatedOrder = await collections.ordersCol.findOne({ _id: orderObjectId });
       updatedOrder._id = updatedOrder._id.toString();
-
-      // NOTIFY PYTHON: Critical for driver app to receive the order
-      try {
-        const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
-        await axios.post(
-          `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
-          { delivery_id: updatedOrder._id, driver_id: driverId },
-          { headers: { "x-internal-key": process.env.INTERNAL_KEY || "e2120ac2ed5c147e985a36ac0db68b11295786c099587a478f15b6c9ab7797cc" }, timeout: 5000 }
-        ).catch(e => console.warn("Python notify failed (assign):", e.message));
-      } catch (err) {}
 
       io.emit("order_updated", updatedOrder);
       io.to(driverId).emit("driver_assigned", { order_id: updatedOrder._id });

@@ -25,9 +25,11 @@ const resolveOrderId = async (id) => {
  * @param {object} order
  */
 const broadcastUpdate = (io, order) => {
+  const idStr = order._id.toString();
   io.emit("order_updated", {
     ...order,
-    _id: order._id.toString(),
+    _id: idStr,
+    order_id: idStr, // Ensure compatibility with Python-style naming
   });
 };
 
@@ -37,9 +39,11 @@ const broadcastUpdate = (io, order) => {
  * @param {object} order
  */
 const emitStatusUpdate = (io, order) => {
+  const idStr = order._id.toString();
   io.emit("order_status_updated", {
     ...order,
-    _id: order._id.toString(),
+    _id: idStr,
+    order_id: idStr, // Ensure compatibility with Python-style naming
   });
 };
 

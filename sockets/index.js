@@ -28,11 +28,23 @@ function registerSocketHandlers(io) {
   io.on("connection", async (socket) => {
     console.log(`🔒 Secure Connection: ${socket.user.email} (${socket.id})`);
 
+    // Dashboard clients (Admins/Support) should join the admin room for global updates
+    // (e.g., location pings from Python)
+    if (["admin", "support", "dispatcher"].includes(socket.user.role?.toLowerCase())) {
+      socket.join("admin_room");
+      console.log(`🛡️ Admin joined admin_room: ${socket.user.email}`);
+    }
+
     // 1. Join Room for private messaging
     socket.on("join_driver", (driverId) => {
       if (!driverId) return;
       socket.join(driverId);
       console.log(` Driver joined room: ${driverId}`);
+    });
+
+    socket.on("join_admin", () => {
+      socket.join("admin_room");
+      console.log(`🛡️ Admin joined admin_room manually: ${socket.user.email}`);
     });
 
     // 2. Handle New Order Broadcast

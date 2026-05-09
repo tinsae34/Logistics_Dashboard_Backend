@@ -12,8 +12,7 @@ module.exports = (io) => {
       const { order_id, ...updates } = req.body;
       const _id = safeObjectId(order_id || req.body._id);
 
-      console.log(`🔌 [StatusSync] Incoming: ID=${order_id || req.body._id} Status=${updates.status}`);
-      console.log(`   Headers: x-internal-key=${req.headers["x-internal-key"] ? 'PRESENT' : 'MISSING'}`);
+      console.log(`🔌 Incoming status-sync from Python: ID=${order_id} Status=${updates.status}`);
 
       if (!_id) {
         console.error("❌ statusSync: Invalid Order ID provided");
@@ -35,7 +34,11 @@ module.exports = (io) => {
       const updatedDoc = (result && result.value) ? result.value : result;
 
       if (updatedDoc) {
-        const sanitized = { ...updatedDoc, _id: updatedDoc._id.toString() };
+        const sanitized = { 
+          ...updatedDoc, 
+          _id: updatedDoc._id.toString(),
+          order_id: updatedDoc._id.toString() // Ensure order_id is present for Dashboard mapping
+        };
 
         // Use standard helpers to ensure matching payload structure
         broadcastUpdate(io, sanitized);
@@ -45,7 +48,12 @@ module.exports = (io) => {
       } else {
         console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
         // Fallback: Notify dashboard even if DB update failed (could be race condition)
-        io.emit("order_status_updated", { ...updates, order_id: String(_id) });
+        const fallbackData = { 
+          ...updates, 
+          _id: String(_id), 
+          order_id: String(_id) // Include both for safety
+        };
+        io.emit("order_status_updated", fallbackData);
       }
 
       res.json({ success: true });
@@ -59,12 +67,9 @@ module.exports = (io) => {
   const driverStatusSync = async (req, res) => {
     try {
       const { driver_id, is_online } = req.body;
-      if (!driver_id) {
-        console.error("❌ [DriverStatusSync] Missing driver_id");
-        return res.status(400).json({ error: "Missing driver_id" });
-      }
+      if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
 
-      console.log(`📡 [DriverStatusSync] ID=${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
+      console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
 
       const _id = safeObjectId(driver_id);
       if (_id) {
@@ -74,12 +79,11 @@ module.exports = (io) => {
         await collections.driversCol.updateOne({ _id }, { $set: updateFields });
       }
 
-      io.emit("driver_status_updated", { driver_id: String(driver_id), is_online });
+      io.emit("driver_status_updated", { driver_id, is_online });
       // Also emit availability update when going offline
       if (!is_online) {
-        io.emit("driver_availability_updated", { driver_id: String(driver_id), is_available: false });
+        io.emit("driver_availability_updated", { driver_id, is_available: false });
       }
-      console.log(`✅ Driver Status Sync Success: ${driver_id} (${is_online ? 'ON' : 'OFF'})`);
       res.json({ success: true });
     } catch (err) {
       console.error("driver-status-sync error:", err);
@@ -108,12 +112,17 @@ module.exports = (io) => {
       }
 
       // Still emit to dashboard directly since we're bypassing the stream
-      io.to("admin_room").emit("driver_location_update", {
+      // Using global io.emit to ensure all admins receive it regardless of room status for now,
+      // but targeting "admin_room" is better practice if rooms are joined.
+      io.to("admin_room").emit("driver_location_updated", {
         driver_id: String(driver_id),
         latitude,
         longitude,
+        timestamp: timestamp, // Match Dashboard expectation
         updated_at: timestamp,
       });
+
+      console.log(`📍 Driver Location Sync (HTTP): ${driver_id} at ${latitude},${longitude}`);
 
       res.json({ success: true });
     } catch (err) {
@@ -225,8 +234,7 @@ module.exports = (io) => {
         );
       }
 
-      io.emit("driver_availability_updated", { driver_id: String(driver_id), is_available });
-      console.log(`✅ Availability Sync Success: ${driver_id} -> ${is_available}`);
+      io.emit("driver_availability_updated", { driver_id, is_available });
       res.json({ success: true });
     } catch (err) {
       console.error("sync-availability error:", err);
@@ -260,11 +268,9 @@ module.exports = (io) => {
     }
   };
 
-  const ping = (req, res) => res.json({ success: true, message: "Node.js Sync Server is alive" });
-
   return {
     statusSync, driverStatusSync, driverLocation,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
-    broadcastToAllDrivers, ping,
+    broadcastToAllDrivers,
   };
 };
