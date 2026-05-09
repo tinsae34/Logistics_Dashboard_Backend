@@ -2,7 +2,7 @@ const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
-const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
+const PYTHON_BACKEND_URL = "https://driverappserver-production.up.railway.app";
 const { getPubClient } = require("../config/redis");
 
 module.exports = (io) => {

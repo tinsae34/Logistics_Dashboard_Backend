@@ -3,7 +3,7 @@ const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/firebaseService");
-const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
+const PYTHON_BACKEND_URL = "https://driverappserver-production.up.railway.app";
 
 /**
  * Register all Socket.IO event handlers.
@@ -30,7 +30,7 @@ function registerSocketHandlers(io) {
 
     // Dashboard clients (Admins/Support) should join the admin room for global updates
     // (e.g., location pings from Python)
-    if (["admin", "support", "dispatcher"].includes(socket.user.role?.toLowerCase())) {
+    if (["admin", "support", "dispatcher", "call-center"].includes(socket.user.role?.toLowerCase())) {
       socket.join("admin_room");
       console.log(`🛡️ Admin joined admin_room: ${socket.user.email}`);
     }
