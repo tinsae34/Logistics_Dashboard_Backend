@@ -176,14 +176,19 @@ module.exports = (io) => {
       );
 
       const driver_id = _id.toString();
+      const eventData = { driver_id, is_online: !!is_online };
+
       console.log(`📡 Driver ${driver_id} status updated: ${is_online ? 'ONLINE' : 'OFFLINE'}`);
+      console.log(`📡 Emitting driver_status_updated to ${io.engine.clientsCount} clients:`, eventData);
 
       // Emit to all dashboard clients
-      io.emit("driver_status_updated", { driver_id, is_online: !!is_online });
+      io.emit("driver_status_updated", eventData);
 
       // Also emit availability update when going offline
       if (!is_online) {
-        io.emit("driver_availability_updated", { driver_id, is_available: false });
+        const availData = { driver_id, is_available: false };
+        console.log(`📡 Emitting driver_availability_updated:`, availData);
+        io.emit("driver_availability_updated", availData);
       }
 
       res.json({ success: true });

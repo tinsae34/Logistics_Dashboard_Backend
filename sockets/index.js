@@ -27,12 +27,13 @@ function registerSocketHandlers(io) {
 
   io.on("connection", async (socket) => {
     console.log(`🔒 Secure Connection: ${socket.user.email} (${socket.id})`);
+    console.log(`📊 Total connected clients: ${io.engine.clientsCount}`);
 
     // 1. Join Room for private messaging
     socket.on("join_driver", (driverId) => {
       if (!driverId) return;
       socket.join(driverId);
-      console.log(` Driver joined room: ${driverId}`);
+      console.log(`🚗 Driver joined room: ${driverId}`);
     });
 
     // 2. Handle New Order Broadcast
