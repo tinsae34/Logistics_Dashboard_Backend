@@ -236,9 +236,94 @@ module.exports = (io) => {
     }
   };
 
+  const acceptOrder = async (req, res) => {
+    try {
+      const _id = await resolveOrderId(req.params.id);
+      if (!_id) return res.status(404).json({ error: "Order not found" });
+
+      const { driver_id } = req.body;
+      if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+
+      const driver_oid = safeObjectId(driver_id);
+      if (!driver_oid) return res.status(400).json({ error: "Invalid driver_id" });
+
+      await collections.ordersCol.updateOne(
+        { _id },
+        {
+          $set: {
+            status: "accepted",
+            assigned_driver_id: driver_id,
+            accepted_at: new Date()
+          }
+        }
+      );
+
+      const order = await collections.ordersCol.findOne({ _id });
+
+      console.log(`✅ Order ${_id} accepted by driver ${driver_id}`);
+      io.emit("order_status_updated", { order_id: _id.toString(), status: "accepted", assigned_driver_id: driver_id });
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("Accept order error:", err);
+      res.status(500).json({ error: "Server error" });
+    }
+  };
+
+  const pickupOrder = async (req, res) => {
+    try {
+      const _id = await resolveOrderId(req.params.id);
+      if (!_id) return res.status(404).json({ error: "Order not found" });
+
+      await collections.ordersCol.updateOne(
+        { _id },
+        {
+          $set: {
+            status: "picked_up",
+            picked_up_at: new Date()
+          }
+        }
+      );
+
+      console.log(`📦 Order ${_id} picked up`);
+      io.emit("order_status_updated", { order_id: _id.toString(), status: "picked_up" });
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("Pickup order error:", err);
+      res.status(500).json({ error: "Server error" });
+    }
+  };
+
+  const completeOrder = async (req, res) => {
+    try {
+      const _id = await resolveOrderId(req.params.id);
+      if (!_id) return res.status(404).json({ error: "Order not found" });
+
+      await collections.ordersCol.updateOne(
+        { _id },
+        {
+          $set: {
+            status: "delivered",
+            completed_at: new Date()
+          }
+        }
+      );
+
+      console.log(`✅ Order ${_id} completed`);
+      io.emit("order_status_updated", { order_id: _id.toString(), status: "delivered" });
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("Complete order error:", err);
+      res.status(500).json({ error: "Server error" });
+    }
+  };
+
   return {
     createDelivery, updateDelivery, deleteOrder,
     updateDeliveryStatus, updateDeliveryField, assignDriver,
     approveDelivery, getDeliveries, getReferrals,
+    acceptOrder, pickupOrder, completeOrder,
   };
 };

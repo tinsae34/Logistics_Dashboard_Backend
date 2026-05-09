@@ -153,8 +153,48 @@ module.exports = (io) => {
     }
   };
 
+  const updateStatus = async (req, res) => {
+    try {
+      const _id = safeObjectId(req.params.id);
+      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+      const { is_online } = req.body;
+      if (is_online === undefined) {
+        return res.status(400).json({ error: "Missing is_online field" });
+      }
+
+      const updateFields = { is_online: !!is_online, last_status_update: new Date() };
+
+      // When going offline, also clear availability
+      if (!is_online) {
+        updateFields.is_working_today = false;
+      }
+
+      await collections.driversCol.updateOne(
+        { _id },
+        { $set: updateFields }
+      );
+
+      const driver_id = _id.toString();
+      console.log(`📡 Driver ${driver_id} status updated: ${is_online ? 'ONLINE' : 'OFFLINE'}`);
+
+      // Emit to all dashboard clients
+      io.emit("driver_status_updated", { driver_id, is_online: !!is_online });
+
+      // Also emit availability update when going offline
+      if (!is_online) {
+        io.emit("driver_availability_updated", { driver_id, is_available: false });
+      }
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("Driver status update error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+
   return {
     getDrivers, addDriver, editDriver, deleteDriver,
-    walletUpdate, walletBalance, registerToken,
+    walletUpdate, walletBalance, registerToken, updateStatus,
   };
 };

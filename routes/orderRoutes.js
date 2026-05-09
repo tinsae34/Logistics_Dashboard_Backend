@@ -3,7 +3,7 @@ const { Router } = require("express");
 module.exports = (io) => {
   const router = Router();
   const ctrl = require("../controllers/orderController")(io);
-  const { authenticate } = require("../middleware/authMiddleware");
+  const { authenticate, authenticateDriver } = require("../middleware/authMiddleware");
 
   // All routes in this file are now protected by Dashboard JWT
   router.get("/api/deliveries", authenticate, ctrl.getDeliveries);
@@ -15,6 +15,11 @@ module.exports = (io) => {
   router.post("/api/update_delivery_field/:id", authenticate, ctrl.updateDeliveryField);
   router.post("/api/assign_driver/:id", authenticate, ctrl.assignDriver);
   router.post("/api/approve_delivery/:id", authenticate, ctrl.approveDelivery);
+
+  // Driver-only order actions
+  router.post("/api/orders/:id/accept", authenticateDriver, ctrl.acceptOrder);
+  router.post("/api/orders/:id/pickup", authenticateDriver, ctrl.pickupOrder);
+  router.post("/api/orders/:id/complete", authenticateDriver, ctrl.completeOrder);
 
   return router;
 };
