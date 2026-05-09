@@ -165,7 +165,7 @@ module.exports = (io) => {
       const response = await axios.post(
         `${PYTHON_BACKEND_URL}/api/internal/notify_all_drivers`,
         { delivery_id },
-        { headers: { "X-Internal-Key": process.env.INTERNAL_KEY || "your-internal-key" } }
+        { headers: { "x-internal-key": "tolo_internal_secret_2024" } }
       );
 
       const count = response.data?.notified_count ?? 0;
@@ -205,8 +205,7 @@ module.exports = (io) => {
         `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
         { delivery_id, driver_id },
         {
-          // ✅ Internal key is read server-side from env — never exposed to the browser
-          headers: { "x-internal-key": process.env.INTERNAL_KEY || "" },
+          headers: { "x-internal-key": "tolo_internal_secret_2024" },
           timeout: 10000,
         }
       );

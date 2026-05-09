@@ -127,7 +127,10 @@ function registerSocketHandlers(io) {
               await axios.post(
                 `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
                 { driver_id, delivery_id: updatedOrder._id },
-                { timeout: 3000 }
+                { 
+                  headers: { "x-internal-key": "tolo_internal_secret_2024" },
+                  timeout: 3000 
+                }
               );
               console.log(`🚀 Python notified for Driver: ${driver_id}`);
               notified = true;

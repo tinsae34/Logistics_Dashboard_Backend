@@ -106,7 +106,10 @@ module.exports = (io) => {
         await axios.post(
           "https://driverappserver-production.up.railway.app/api/internal/wallet_update",
           { driver_id: _id.toString(), balance: sanitizedBalance },
-          { timeout: 3000 }
+          { 
+            headers: { "x-internal-key": "tolo_internal_secret_2024" },
+            timeout: 3000 
+          }
         );
         console.log(`🚀 Python notified for Wallet Update: ${_id}`);
       } catch (err) {
