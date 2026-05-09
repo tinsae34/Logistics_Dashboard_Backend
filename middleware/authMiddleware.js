@@ -25,7 +25,7 @@ const authenticateDriver = (req, res, next) => {
 const authenticateInternal = (req, res, next) => {
   const internalKey = req.headers["x-internal-key"];
   // Python backend uses INTERNAL_SECRET_KEY, Node uses INTERNAL_KEY. Accept either for sync.
-  const secretKey = process.env.INTERNAL_KEY || process.env.INTERNAL_SECRET_KEY || "your-internal-key";
+  const secretKey = process.env.INTERNAL_KEY || process.env.INTERNAL_SECRET_KEY || "e2120ac2ed5c147e985a36ac0db68b11295786c099587a478f15b6c9ab7797cc";
 
   if (!internalKey || internalKey !== secretKey) {
     console.warn(`[Auth] Blocked internal request. Header: ${internalKey ? 'Present (Mismatch)' : 'Missing'}`);
