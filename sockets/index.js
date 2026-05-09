@@ -13,7 +13,13 @@ function registerSocketHandlers(io) {
   // Authentication Middleware for Sockets
   io.use((socket, next) => {
     const token = socket.handshake.auth.token;
-    if (!token) return next(new Error("Authentication error: No token provided"));
+
+    // Allow connections without token (for driver app)
+    if (!token) {
+      console.log("⚠️ Socket connection without token (driver app)");
+      socket.user = { role: 'driver' }; // Mark as driver connection
+      return next();
+    }
 
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
@@ -26,7 +32,8 @@ function registerSocketHandlers(io) {
   });
 
   io.on("connection", async (socket) => {
-    console.log(`🔒 Secure Connection: ${socket.user.email} (${socket.id})`);
+    const userInfo = socket.user.email || socket.user.role || 'unknown';
+    console.log(`🔒 Secure Connection: ${userInfo} (${socket.id})`);
     console.log(`📊 Total connected clients: ${io.engine.clientsCount}`);
 
     // 1. Join Room for private messaging
