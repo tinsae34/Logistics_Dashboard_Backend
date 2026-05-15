@@ -162,8 +162,13 @@ function registerSocketHandlers(io) {
 
         io.emit("order_updated", updatedOrder);
         emitStatusUpdate(io, updatedOrder);
-        io.to(driver_id).emit("driver_new_order", updatedOrder);
+        
+        // Match Driver App listener: 'new_delivery'
+        io.to(driver_id).emit("new_delivery", updatedOrder);
         io.to(driver_id).emit("driver_assigned", { order_id: updatedOrder._id });
+        
+        // Also emit status update so existing list items can refresh
+        io.to(driver_id).emit("order_status_updated", { order_id: updatedOrder._id, status: updatedOrder.status });
 
         ack?.({ success: true, order: updatedOrder });
       } catch (err) {
