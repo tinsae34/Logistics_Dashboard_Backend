@@ -84,6 +84,12 @@ module.exports = (io) => {
       if (!_id) return res.status(404).json({ error: "Order not found" });
 
       const { status, reason } = req.body;
+
+      // 1. Fetch current order to check previous status
+      const currentOrder = await collections.ordersCol.findOne({ _id });
+      if (!currentOrder) return res.status(404).json({ error: "Order not found" });
+      const prevStatus = currentOrder.status;
+
       const update = {
         status,
         ...(status === "successful" ? { completed_at: new Date().toISOString() } : {}),
@@ -96,6 +102,57 @@ module.exports = (io) => {
 
       const order = result.value || result;
       const sanitizedOrder = { ...order, _id: order._id.toString() };
+
+      // 2. REVERT WALLET DEDUCTION if status is now 'unsuccessful' but was previously 'delivered'
+      // This applies to 'outsource' or 'walkman' drivers who had 15% deducted upon completion.
+      if (status === "unsuccessful" && prevStatus === "delivered") {
+        const driverId = order.assigned_driver_id;
+        const price = parseFloat(order.price || 0);
+
+        if (driverId && price > 0) {
+          const driver = await collections.driversCol.findOne({ _id: safeObjectId(driverId) });
+          const driverType = (driver?.driver_type || "official").toLowerCase();
+
+          if (["outsource", "walkman"].includes(driverType)) {
+            const refundAmount = Number((price * 0.15).toFixed(2));
+
+            const walletResult = await collections.driversCol.findOneAndUpdate(
+              { _id: safeObjectId(driverId) },
+              { $inc: { balance: refundAmount } },
+              { returnDocument: "after" }
+            );
+
+            const updatedDriver = walletResult.value || walletResult;
+            const newBalance = updatedDriver.balance || 0;
+
+            const updatePayload = {
+              driver_id: driverId.toString(),
+              balance: newBalance,
+              updated_at: new Date(),
+            };
+
+            // Notify dashboard and driver app
+            io.emit("wallet_updated", updatePayload);
+            io.to(driverId.toString()).emit("wallet_updated", updatePayload);
+
+            // Sync with Python backend
+            try {
+              await axios.post(
+                "https://driverappserver-production.up.railway.app/api/internal/wallet_update",
+                { driver_id: driverId.toString(), balance: newBalance },
+                {
+                  headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
+                  timeout: 3000
+                }
+              );
+              console.log(`🚀 Python notified for Wallet Refund: ${driverId}`);
+            } catch (err) {
+              console.error("⚠️ Failed to notify Python for wallet refund:", err.message);
+            }
+            console.log(`💰 Wallet REFUNDED for Driver ${driverId}: +${refundAmount} (Total: ${newBalance}) because order ${order._id} became unsuccessful`);
+          }
+        }
+      }
 
       broadcastUpdate(io, sanitizedOrder);
       emitStatusUpdate(io, sanitizedOrder);
