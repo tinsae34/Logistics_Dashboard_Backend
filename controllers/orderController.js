@@ -159,11 +159,18 @@ module.exports = (io) => {
       }
 
       // ── Wallet REFUND: dispatcher reverted a completed order to unsuccessful ──
+      const prevStatusClean = (previousStatus || "").toLowerCase();
+      const newStatusClean = (status || "").toLowerCase();
+
+      console.log(`[REFUND_DEBUG] Checking transition: ${prevStatusClean} -> ${newStatusClean}`);
+      console.log(`[REFUND_DEBUG] Driver ID: ${order.assigned_driver_id}`);
+
       const isActuallyReverting =
-        status === "unsuccessful" &&
-        (previousStatus === "successful" || previousStatus === "delivered");
+        newStatusClean === "unsuccessful" &&
+        (prevStatusClean === "successful" || prevStatusClean === "delivered");
 
       if (isActuallyReverting && order.assigned_driver_id) {
+        console.log(`[REFUND_DEBUG] Transition valid. Attempting refund...`);
         try {
           const driverObjId = safeObjectId(order.assigned_driver_id.toString());
           if (driverObjId) {
@@ -171,6 +178,11 @@ module.exports = (io) => {
               { _id: driverObjId },
               { projection: { driver_type: 1, balance: 1, name: 1 } }
             );
+            if (driver) {
+              console.log(`[REFUND_DEBUG] Driver found: ${driver.name}, Type: ${driver.driver_type}`);
+            } else {
+              console.log(`[REFUND_DEBUG] Driver NOT found in DB for ID: ${driverObjId}`);
+            }
 
             const isWalletDriver =
               driver &&
@@ -184,6 +196,8 @@ module.exports = (io) => {
               const refundAmount = orderPrice > 0
                 ? Math.round(orderPrice * 0.15 * 100) / 100
                 : parseFloat(process.env.WALLET_DEDUCTION_PER_DELIVERY || "10");
+
+              console.log(`[REFUND_DEBUG] Refunding ${refundAmount} ETB (Price: ${orderPrice})`);
 
               const updatedDriver = await collections.driversCol.findOneAndUpdate(
                 { _id: driverObjId },
