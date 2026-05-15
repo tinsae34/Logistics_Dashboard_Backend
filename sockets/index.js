@@ -36,10 +36,16 @@ function registerSocketHandlers(io) {
     }
 
     // 1. Join Room for private messaging
+    // Auto-join driver room based on authenticated userId
+    if (socket.user.userId) {
+      socket.join(socket.user.userId.toString());
+      console.log(`📡 Driver ${socket.user.email} auto-joined room: ${socket.user.userId}`);
+    }
+
     socket.on("join_driver", (driverId) => {
       if (!driverId) return;
-      socket.join(driverId);
-      console.log(` Driver joined room: ${driverId}`);
+      socket.join(driverId.toString());
+      console.log(`👤 Driver joined room manually: ${driverId}`);
     });
 
     socket.on("join_admin", () => {
@@ -127,9 +133,9 @@ function registerSocketHandlers(io) {
               await axios.post(
                 `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
                 { driver_id, delivery_id: updatedOrder._id },
-                { 
+                {
                   headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
-                  timeout: 3000 
+                  timeout: 3000
                 }
               );
               console.log(`🚀 Python notified for Driver: ${driver_id}`);
