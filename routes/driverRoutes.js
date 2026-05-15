@@ -3,7 +3,7 @@ const { Router } = require("express");
 module.exports = (io) => {
   const router = Router();
   const ctrl = require("../controllers/driverController")(io);
-  const { authenticate, authenticateDriver, authenticateInternal } = require("../middleware/authMiddleware");
+  const { authenticate, authenticateDriver, authenticateEither } = require("../middleware/authMiddleware");
   const { authLimiter } = require("../middleware/rateLimitMiddleware");
 
   router.get("/api/drivers", authenticate, ctrl.getDrivers);
@@ -12,7 +12,7 @@ module.exports = (io) => {
   // Protected Admin routes
   router.put("/api/drivers/edit/:id", authenticate, ctrl.editDriver);
   router.delete("/api/drivers/:id", authenticate, ctrl.deleteDriver);
-  router.post("/api/drivers/wallet/update", authenticateInternal, ctrl.walletUpdate);
+  router.post("/api/drivers/wallet/update", authenticateEither, ctrl.walletUpdate);
 
   // Driver-only routes
   router.get("/api/drivers/wallet/balance/:id", authenticateDriver, ctrl.walletBalance);

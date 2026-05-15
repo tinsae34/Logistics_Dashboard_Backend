@@ -64,9 +64,39 @@ const authorize = (roles = []) => {
   };
 };
 
+/**
+ * Middleware to allow EITHER internal key OR JWT authentication
+ */
+const authenticateEither = (req, res, next) => {
+  const internalKey = req.headers["x-internal-key"];
+  const secretKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
+
+  // 1. Try Internal Key first
+  if (internalKey && internalKey === secretKey) {
+    return next();
+  }
+
+  // 2. Try JWT next
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.split(" ")[1];
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET || "your-default-secret");
+      req.user = decoded;
+      return next();
+    } catch (error) {
+      // If token is invalid but was provided, we can log it but move to error
+    }
+  }
+
+  // 3. If neither worked
+  return res.status(403).json({ error: "Access denied. Valid token or internal key required." });
+};
+
 module.exports = {
   authenticate,
   authorize,
   authenticateDriver,
   authenticateInternal,
+  authenticateEither,
 };
