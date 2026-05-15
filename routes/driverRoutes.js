@@ -3,7 +3,7 @@ const { Router } = require("express");
 module.exports = (io) => {
   const router = Router();
   const ctrl = require("../controllers/driverController")(io);
-  const { authenticate, authenticateDriver } = require("../middleware/authMiddleware");
+  const { authenticate, authenticateDriver, authenticateInternal } = require("../middleware/authMiddleware");
   const { authLimiter } = require("../middleware/rateLimitMiddleware");
 
   router.get("/api/drivers", authenticate, ctrl.getDrivers);
