@@ -84,19 +84,18 @@ module.exports = (io) => {
       if (!_id) return res.status(404).json({ error: "Order not found" });
 
       const { status, reason } = req.body;
-
-      // Capture previous status BEFORE the update so we can decide on refund
-      const previousOrder = await collections.ordersCol.findOne(
-        { _id },
-        { projection: { status: 1, assigned_driver_id: 1 } }
-      );
-      const previousStatus = previousOrder?.status;
-
       const update = {
         status,
         ...(status === "successful" ? { completed_at: new Date().toISOString() } : {}),
       };
       if (status === "unsuccessful" && reason) update.unsuccess_reason = reason;
+
+      // ── Capture old status BEFORE update so we can detect successful→unsuccessful ──
+      const oldOrder = await collections.ordersCol.findOne(
+        { _id },
+        { projection: { status: 1, assigned_driver_id: 1 } }
+      );
+      const previousStatus = oldOrder?.status;
 
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id }, { $set: update }, { returnDocument: "after" }
@@ -159,10 +158,10 @@ module.exports = (io) => {
         }
       }
 
-      // ── Wallet REFUND when dispatcher marks a previously-completed order unsuccessful ──
+      // ── Wallet REFUND: dispatcher reverted a completed order to unsuccessful ──
       if (
         status === "unsuccessful" &&
-        ["successful", "delivered"].includes(previousStatus) &&
+        previousStatus === "successful" &&
         order.assigned_driver_id
       ) {
         try {
@@ -186,7 +185,7 @@ module.exports = (io) => {
             if (isWalletDriver) {
               const updatedDriver = await collections.driversCol.findOneAndUpdate(
                 { _id: driverObjId },
-                { $inc: { balance: refundAmount } },
+                { $inc: { balance: refundAmount } },  // REFUND: add back
                 { returnDocument: "after" }
               );
 
@@ -204,13 +203,12 @@ module.exports = (io) => {
               io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
 
               console.log(
-                `♻️  Wallet refunded ${refundAmount} ETB to driver ${driver.name} (${driverObjId}) — order marked unsuccessful. New balance: ${newBalance} ETB`
+                `💰 Wallet refunded ${refundAmount} ETB to driver ${driver.name} (${driverObjId}) — order marked unsuccessful. New balance: ${newBalance} ETB`
               );
-            } else {
-              console.log(`ℹ️ No refund needed — driver is not outsource/walkman`);
             }
           }
         } catch (refundErr) {
+          // Non-fatal — order is already marked unsuccessful, just log
           console.error("⚠️ Wallet refund failed (order still marked unsuccessful):", refundErr.message);
         }
       }
