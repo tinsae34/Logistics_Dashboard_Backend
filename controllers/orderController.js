@@ -159,11 +159,11 @@ module.exports = (io) => {
       }
 
       // ── Wallet REFUND: dispatcher reverted a completed order to unsuccessful ──
-      if (
+      const isActuallyReverting =
         status === "unsuccessful" &&
-        previousStatus === "successful" &&
-        order.assigned_driver_id
-      ) {
+        (previousStatus === "successful" || previousStatus === "delivered");
+
+      if (isActuallyReverting && order.assigned_driver_id) {
         try {
           const driverObjId = safeObjectId(order.assigned_driver_id.toString());
           if (driverObjId) {
@@ -207,9 +207,6 @@ module.exports = (io) => {
               console.log(
                 `💰 [REFUND] ${refundAmount} ETB added back to ${driver.name} (${driverObjId}) for order ${order._id}`
               );
-
-              // Optional: Send a specific toast to the dashboard
-              showToast(`Refunded ${refundAmount} ETB to ${driver.name}`, "success");
             }
           }
         } catch (refundErr) {
