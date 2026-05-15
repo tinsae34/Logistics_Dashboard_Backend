@@ -165,11 +165,7 @@ module.exports = (io) => {
         order.assigned_driver_id
       ) {
         try {
-          const refundAmount = parseFloat(
-            process.env.WALLET_DEDUCTION_PER_DELIVERY || "10"
-          );
           const driverObjId = safeObjectId(order.assigned_driver_id.toString());
-
           if (driverObjId) {
             const driver = await collections.driversCol.findOne(
               { _id: driverObjId },
@@ -183,9 +179,15 @@ module.exports = (io) => {
               );
 
             if (isWalletDriver) {
+              // Calculate refund amount: 15% of order price (to match Python deduction)
+              const orderPrice = parseFloat(order.price || 0);
+              const refundAmount = orderPrice > 0
+                ? Math.round(orderPrice * 0.15 * 100) / 100
+                : parseFloat(process.env.WALLET_DEDUCTION_PER_DELIVERY || "10");
+
               const updatedDriver = await collections.driversCol.findOneAndUpdate(
                 { _id: driverObjId },
-                { $inc: { balance: refundAmount } },  // REFUND: add back
+                { $inc: { balance: refundAmount } }, // REFUND: add back
                 { returnDocument: "after" }
               );
 
@@ -203,13 +205,15 @@ module.exports = (io) => {
               io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
 
               console.log(
-                `💰 Wallet refunded ${refundAmount} ETB to driver ${driver.name} (${driverObjId}) — order marked unsuccessful. New balance: ${newBalance} ETB`
+                `💰 [REFUND] ${refundAmount} ETB added back to ${driver.name} (${driverObjId}) for order ${order._id}`
               );
+
+              // Optional: Send a specific toast to the dashboard
+              showToast(`Refunded ${refundAmount} ETB to ${driver.name}`, "success");
             }
           }
         } catch (refundErr) {
-          // Non-fatal — order is already marked unsuccessful, just log
-          console.error("⚠️ Wallet refund failed (order still marked unsuccessful):", refundErr.message);
+          console.error("⚠️ Wallet refund failed:", refundErr.message);
         }
       }
 
