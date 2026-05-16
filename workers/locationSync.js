@@ -1,49 +1,99 @@
+const { getPubClient } = require("../config/redis");
+
 /**
- * Heartbeat-based auto-offline watcher (MongoDB-only).
+ * Heartbeat-based auto-offline watcher (Redis TTL approach).
  *
- * Why MongoDB instead of Redis:
- *   The Python backend and Node.js backend are deployed on separate Railway
- *   projects with SEPARATE Redis instances — they cannot share Redis keys.
- *   MongoDB is the only shared data store between the two services.
+ * Requires: REDIS_URL set to the same Redis instance as the Python backend.
  *
  * Flow:
- *  1. Python backend writes `last_heartbeat: unix_timestamp` to MongoDB
- *     on every socket heartbeat (every 5s) and on going online.
- *  2. This watcher queries MongoDB every 5s for online drivers whose
- *     last_heartbeat is older than 15 seconds.
- *  3. Stale drivers are marked offline and the Dashboard is notified.
+ *  1. Python backend writes driver_heartbeat_ttl:{id} to Redis (10s TTL)
+ *     on every socket heartbeat and on going online.
+ *  2. This watcher queries MongoDB for all online drivers, then batch-checks
+ *     their heartbeat TTL keys in Redis.
+ *  3. If the key is missing (TTL expired = no heartbeat in 10s), marks offline.
+ *  4. Emits socket events so the Dashboard updates in real-time.
  */
 function startLocationSyncWorker(driversCol, io) {
-  const HEARTBEAT_TIMEOUT_SECONDS = 15; // Mark offline if no heartbeat for 15s
+  const redis = getPubClient();
+
+  if (!redis) {
+    console.warn("⚠️ heartbeatWatcher: Redis unavailable — falling back to MongoDB-based detection");
+    _startMongoFallbackWatcher(driversCol, io);
+    return;
+  }
 
   setInterval(async () => {
     try {
-      const thresholdTimestamp = Date.now() / 1000 - HEARTBEAT_TIMEOUT_SECONDS;
+      // 1. Get all currently online drivers
+      const onlineDrivers = await driversCol
+        .find({ is_online: true }, { projection: { _id: 1 } })
+        .toArray();
 
-      // Find online drivers whose heartbeat has expired
+      if (onlineDrivers.length === 0) return;
+
+      // 2. Batch-check Redis heartbeat TTL keys
+      const pipe = redis.multi();
+      for (const d of onlineDrivers) {
+        pipe.exists(`driver_heartbeat_ttl:${d._id}`);
+      }
+      const results = await pipe.exec();
+
+      // 3. Mark stale drivers offline
+      for (let i = 0; i < onlineDrivers.length; i++) {
+        const driver = onlineDrivers[i];
+        const isAlive = results[i][1]; // 1 = key exists, 0 = expired/missing
+
+        if (!isAlive) {
+          const res = await driversCol.updateOne(
+            { _id: driver._id, is_online: true },
+            { $set: { is_online: false, is_working_today: false } }
+          );
+
+          if (res.modifiedCount > 0) {
+            const driverId = driver._id.toString();
+            console.log(`📉 [REDIS WATCHER] Driver ${driverId} timed out → offline`);
+            if (io) {
+              io.emit("driver_status_updated", { driver_id: driverId, is_online: false });
+              io.emit("driver_availability_updated", { driver_id: driverId, is_available: false });
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error("❌ heartbeatWatcher (Redis) error:", err);
+    }
+  }, 5000); // Check every 5s — TTL is 10s, so max ~15s to detect dropout
+
+  console.log("✅ Heartbeat watcher started (Redis TTL, shared Redis)");
+}
+
+/**
+ * Fallback watcher using MongoDB last_heartbeat field.
+ * Used automatically when Redis is unavailable.
+ */
+function _startMongoFallbackWatcher(driversCol, io) {
+  const TIMEOUT_SECONDS = 60;
+
+  setInterval(async () => {
+    try {
+      const threshold = Date.now() / 1000 - TIMEOUT_SECONDS;
+
       const staleDrivers = await driversCol
         .find(
-          {
-            is_online: true,
-            last_heartbeat: { $lt: thresholdTimestamp },
-          },
+          { is_online: true, last_heartbeat: { $lt: threshold } },
           { projection: { _id: 1 } }
         )
         .toArray();
 
-      if (staleDrivers.length === 0) return;
-
-      console.log(`🔴 [HEARTBEAT] ${staleDrivers.length} stale driver(s) detected`);
-
       for (const driver of staleDrivers) {
         const res = await driversCol.updateOne(
-          { _id: driver._id, is_online: true }, // guard: only update if still online
+          { _id: driver._id, is_online: true },
           { $set: { is_online: false, is_working_today: false } }
         );
 
         if (res.modifiedCount > 0) {
           const driverId = driver._id.toString();
-          console.log(`📉 [HEARTBEAT] Driver ${driverId} timed out → offline`);
+          console.log(`📉 [MONGO WATCHER] Driver ${driverId} timed out → offline`);
           if (io) {
             io.emit("driver_status_updated", { driver_id: driverId, is_online: false });
             io.emit("driver_availability_updated", { driver_id: driverId, is_available: false });
@@ -51,11 +101,11 @@ function startLocationSyncWorker(driversCol, io) {
         }
       }
     } catch (err) {
-      console.error("❌ heartbeatWatcher error:", err);
+      console.error("❌ heartbeatWatcher (MongoDB fallback) error:", err);
     }
   }, 5000);
 
-  console.log("✅ Heartbeat watcher started (MongoDB-based, no Redis required)");
+  console.log("✅ Heartbeat watcher started (MongoDB fallback)");
 }
 
 module.exports = { startLocationSyncWorker };
