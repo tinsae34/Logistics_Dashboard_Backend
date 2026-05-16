@@ -1,4 +1,5 @@
 const { getPubClient } = require("../config/redis");
+const { ObjectId } = require("mongodb");
 
 function startLocationSyncWorker(driversCol, io) {
   const redis = getPubClient();
@@ -42,7 +43,7 @@ function startLocationSyncWorker(driversCol, io) {
             const loc = JSON.parse(locJson);
             bulkLocationUpdates.push({
               updateOne: {
-                filter: { _id: dId },
+                filter: { _id: new ObjectId(dId) },
                 update: {
                   $set: {
                     latitude: loc.latitude,
@@ -75,7 +76,7 @@ function startLocationSyncWorker(driversCol, io) {
 
           // Update DB
           const res = await driversCol.updateOne(
-            { _id: dId, is_online: true },
+            { _id: new ObjectId(dId), is_online: true },
             { $set: { is_online: false, is_working_today: false } }
           );
 
