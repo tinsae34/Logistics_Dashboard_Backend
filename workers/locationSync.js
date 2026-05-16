@@ -28,8 +28,8 @@ function startLocationSyncWorker(driversCol, io) {
 
       for (let i = 0; i < onlineDriverIds.length; i++) {
         const dId = onlineDriverIds[i];
-        const isActive = results[i * 2][1]; // Response to EXISTS
-        const locJson = results[i * 2 + 1][1]; // Response to HGET
+        const isActive = results[i * 2]; // node-redis v4 returns [val, val, ...]
+        const locJson = results[i * 2 + 1];
 
         if (!isActive) {
           // Driver has been silent for > 10s (timeout)
