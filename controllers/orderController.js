@@ -215,11 +215,8 @@ module.exports = (io) => {
                 updated_at: new Date(),
               };
 
-              // Send to the specific driver room
+              io.emit("wallet_updated", walletPayload);
               io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
-              
-              // Also send to admin room so dashboard toasts/lists update
-              io.to("admin_room").emit("wallet_updated", walletPayload);
 
               console.log(
                 `💰 [REFUND] ${refundAmount} ETB added back to ${driver.name} (${driverObjId}) for order ${order._id}`
