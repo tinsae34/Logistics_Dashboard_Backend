@@ -9,59 +9,59 @@ function startLocationSyncWorker(driversCol, io) {
 
   setInterval(async () => {
     try {
-      const raw = await redis.hGetAll("driver_locations");
-      if (!raw || Object.keys(raw).length === 0) return;
-
-      const entries = Object.entries(raw);
+      // ✅ Get all drivers who are supposedly online (even if stationary)
+      const onlineDriverIds = await redis.sMembers("online_drivers");
+      if (!onlineDriverIds || onlineDriverIds.length === 0) return;
 
       // ✅ Pipeline TTL checks
       const pipe = redis.multi();
-      for (const [driver_id] of entries) {
-        pipe.exists(`driver_location_ttl:${driver_id}`);
+      for (const dId of onlineDriverIds) {
+        pipe.exists(`driver_location_ttl:${dId}`);
+        pipe.hGet("driver_locations", dId); // Also get location if it exists
       }
 
-      const ttlResults = await pipe.exec();
+      const results = await pipe.exec();
 
-      const bulk = [];
+      const bulkLocationUpdates = [];
       const expiredDriverIds = [];
 
-      for (let i = 0; i < entries.length; i++) {
-        const [driver_id, json] = entries[i];
-        const isActive = ttlResults[i][1]; // 1 if exists, 0 if not
+      for (let i = 0; i < onlineDriverIds.length; i++) {
+        const dId = onlineDriverIds[i];
+        const isActive = results[i * 2][1]; // Response to EXISTS
+        const locJson = results[i * 2 + 1][1]; // Response to HGET
 
         if (!isActive) {
-          // Driver has been silent for > 60s (LOCATION_TTL_SECONDS)
-          expiredDriverIds.push(driver_id);
+          // Driver has been silent for > 10s (timeout)
+          expiredDriverIds.push(dId);
           continue;
         }
 
-        let loc;
-        try {
-          loc = JSON.parse(json);
-        } catch {
-          continue;
-        }
-
-        bulk.push({
-          updateOne: {
-            filter: { _id: driver_id },
-            update: {
-              $set: {
-                latitude: loc.latitude,
-                longitude: loc.longitude,
-                last_location_update: new Date(loc.updated_at),
-                is_online: true, // They are active in Redis, so they are online
+        // If they have location data, prepare bulk update
+        if (locJson) {
+          try {
+            const loc = JSON.parse(locJson);
+            bulkLocationUpdates.push({
+              updateOne: {
+                filter: { _id: dId },
+                update: {
+                  $set: {
+                    latitude: loc.latitude,
+                    longitude: loc.longitude,
+                    last_location_update: new Date(loc.updated_at),
+                    is_online: true,
+                  },
+                },
+                upsert: false,
               },
-            },
-            upsert: false,
-          },
-        });
+            });
+          } catch (e) { }
+        }
       }
 
       // 1. Handle Active Drivers (Bulk Update Locations)
-      if (bulk.length > 0) {
-        const result = await driversCol.bulkWrite(bulk, { ordered: false });
-        console.log(`📍 Synced ${result.modifiedCount}/${bulk.length} active drivers`);
+      if (bulkLocationUpdates.length > 0) {
+        const res = await driversCol.bulkWrite(bulkLocationUpdates, { ordered: false });
+        console.log(`📍 Synced ${res.modifiedCount} active locations`);
       }
 
       // 2. Handle Expired Drivers (Auto-Offline)
@@ -69,17 +69,18 @@ function startLocationSyncWorker(driversCol, io) {
         console.log(`🔴 [AUTO-OFFLINE] Detected ${expiredDriverIds.length} stale drivers`);
 
         for (const dId of expiredDriverIds) {
-          // Remove from the hash so we don't keep processing them every 15s
+          // Remove from online set and locations hash
+          await redis.sRem("online_drivers", dId);
           await redis.hDel("driver_locations", dId);
 
           // Update DB
           const res = await driversCol.updateOne(
-            { _id: dId, is_online: true }, // Only update if they were online
+            { _id: dId, is_online: true },
             { $set: { is_online: false, is_working_today: false } }
           );
 
           if (res.modifiedCount > 0) {
-            console.log(`📉 Driver ${dId} set to offline via timeout watcher`);
+            console.log(`📉 Driver ${dId} set to offline via heartbeat watcher`);
             if (io) {
               io.emit("driver_status_updated", { driver_id: dId, is_online: false });
               io.emit("driver_availability_updated", { driver_id: dId, is_available: false });
