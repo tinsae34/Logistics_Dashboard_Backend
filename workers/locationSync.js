@@ -1,6 +1,6 @@
 const { getPubClient } = require("../config/redis");
 
-function startLocationSyncWorker(driversCol) {
+function startLocationSyncWorker(driversCol, io) {
   const redis = getPubClient();
   if (!redis) {
     console.log("⚠️ locationSyncWorker: Redis unavailable");
@@ -23,12 +23,17 @@ function startLocationSyncWorker(driversCol) {
       const ttlResults = await pipe.exec();
 
       const bulk = [];
+      const expiredDriverIds = [];
 
       for (let i = 0; i < entries.length; i++) {
         const [driver_id, json] = entries[i];
-        const isActive = ttlResults[i][1];
+        const isActive = ttlResults[i][1]; // 1 if exists, 0 if not
 
-        if (!isActive) continue;
+        if (!isActive) {
+          // Driver has been silent for > 60s (LOCATION_TTL_SECONDS)
+          expiredDriverIds.push(driver_id);
+          continue;
+        }
 
         let loc;
         try {
@@ -45,6 +50,7 @@ function startLocationSyncWorker(driversCol) {
                 latitude: loc.latitude,
                 longitude: loc.longitude,
                 last_location_update: new Date(loc.updated_at),
+                is_online: true, // They are active in Redis, so they are online
               },
             },
             upsert: false,
@@ -52,18 +58,42 @@ function startLocationSyncWorker(driversCol) {
         });
       }
 
-      if (bulk.length === 0) return;
+      // 1. Handle Active Drivers (Bulk Update Locations)
+      if (bulk.length > 0) {
+        const result = await driversCol.bulkWrite(bulk, { ordered: false });
+        console.log(`📍 Synced ${result.modifiedCount}/${bulk.length} active drivers`);
+      }
 
-      const result = await driversCol.bulkWrite(bulk, { ordered: false });
+      // 2. Handle Expired Drivers (Auto-Offline)
+      if (expiredDriverIds.length > 0) {
+        console.log(`🔴 [AUTO-OFFLINE] Detected ${expiredDriverIds.length} stale drivers`);
 
-      console.log(`📍 Synced ${result.modifiedCount}/${bulk.length} drivers`);
+        for (const dId of expiredDriverIds) {
+          // Remove from the hash so we don't keep processing them every 15s
+          await redis.hDel("driver_locations", dId);
+
+          // Update DB
+          const res = await driversCol.updateOne(
+            { _id: dId, is_online: true }, // Only update if they were online
+            { $set: { is_online: false, is_working_today: false } }
+          );
+
+          if (res.modifiedCount > 0) {
+            console.log(`📉 Driver ${dId} set to offline via timeout watcher`);
+            if (io) {
+              io.emit("driver_status_updated", { driver_id: dId, is_online: false });
+              io.emit("driver_availability_updated", { driver_id: dId, is_available: false });
+            }
+          }
+        }
+      }
 
     } catch (err) {
       console.error("❌ locationSyncWorker error:", err);
     }
-  }, 15000);
+  }, 5000);
 
-  console.log("✅ Location sync worker started");
+  console.log("✅ Location sync worker started (with Auto-Offline)");
 }
 
 module.exports = { startLocationSyncWorker };

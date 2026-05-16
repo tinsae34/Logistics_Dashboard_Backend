@@ -36,7 +36,7 @@ const PORT = process.env.PORT || 5001;
   registerSocketHandlers(io);
 
   // 5. Start background workers
-  startLocationSyncWorker(collections.driversCol);
+  startLocationSyncWorker(collections.driversCol, io);
 
   // 6. Start server
   server.listen(PORT, () =>
