@@ -107,15 +107,6 @@ module.exports = (io) => {
       broadcastUpdate(io, sanitizedOrder);
       emitStatusUpdate(io, sanitizedOrder);
 
-      // Notify the assigned driver specifically to trigger a refresh
-      if (order.assigned_driver_id) {
-        const driver_id = order.assigned_driver_id.toString();
-        io.to(driver_id).emit("order_status_updated", {
-          order_id: sanitizedOrder._id,
-          status: sanitizedOrder.status
-        });
-      }
-
       // ── Wallet deduction for outsource/walkman drivers on completion ──
       if (status === "successful" && order.assigned_driver_id) {
         try {
@@ -226,7 +217,7 @@ module.exports = (io) => {
 
               // Send to the specific driver room
               io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
-
+              
               // Also send to admin room so dashboard toasts/lists update
               io.to("admin_room").emit("wallet_updated", walletPayload);
 
