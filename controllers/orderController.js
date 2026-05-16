@@ -218,6 +218,22 @@ module.exports = (io) => {
               io.emit("wallet_updated", walletPayload);
               io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
 
+              // ── Sync with Python backend so Driver App socket hears it ──
+              try {
+                const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "http://localhost:5000").replace(/\/+$/, "");
+                const internalKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
+                
+                await axios.post(`${PYTHON_URL}/api/internal/wallet_update`, {
+                  driver_id: driverObjId.toString(),
+                  balance: newBalance
+                }, {
+                  headers: { "x-internal-key": internalKey }
+                });
+                console.log(`[REFUND_SYNC] Notified Python backend for driver ${driverObjId}`);
+              } catch (syncErr) {
+                console.error(`[REFUND_SYNC] Failed to notify Python backend:`, syncErr.message);
+              }
+
               console.log(
                 `💰 [REFUND] ${refundAmount} ETB added back to ${driver.name} (${driverObjId}) for order ${order._id}`
               );
