@@ -1,101 +1,66 @@
 const { getPubClient } = require("../config/redis");
-const { ObjectId } = require("mongodb");
 
+/**
+ * Heartbeat-based auto-offline watcher.
+ * Does NOT depend on location tracking.
+ *
+ * Flow:
+ *  1. Every 5s, query MongoDB for all drivers where is_online: true
+ *  2. Check each driver's `driver_heartbeat_ttl:{id}` key in Redis
+ *  3. If the key is missing (TTL expired = no heartbeat in 10s), mark offline
+ *  4. Emit socket events so the Dashboard updates in real-time
+ */
 function startLocationSyncWorker(driversCol, io) {
   const redis = getPubClient();
   if (!redis) {
-    console.log("⚠️ locationSyncWorker: Redis unavailable");
+    console.log("⚠️ heartbeatWatcher: Redis unavailable — auto-offline disabled");
     return;
   }
 
   setInterval(async () => {
     try {
-      // ✅ Get all drivers who are supposedly online (even if stationary)
-      const onlineDriverIds = await redis.sMembers("online_drivers");
-      if (!onlineDriverIds || onlineDriverIds.length === 0) return;
+      // 1. Find all drivers currently marked as online
+      const onlineDrivers = await driversCol
+        .find({ is_online: true }, { projection: { _id: 1 } })
+        .toArray();
 
-      // ✅ Pipeline TTL checks
+      if (onlineDrivers.length === 0) return;
+
+      // 2. Batch-check Redis heartbeat keys
       const pipe = redis.multi();
-      for (const dId of onlineDriverIds) {
-        pipe.exists(`driver_location_ttl:${dId}`);
-        pipe.hGet("driver_locations", dId); // Also get location if it exists
+      for (const d of onlineDrivers) {
+        pipe.exists(`driver_heartbeat_ttl:${d._id}`);
       }
-
       const results = await pipe.exec();
 
-      const bulkLocationUpdates = [];
-      const expiredDriverIds = [];
+      // 3. Process each driver
+      for (let i = 0; i < onlineDrivers.length; i++) {
+        const driver = onlineDrivers[i];
+        const isAlive = results[i][1]; // 1 = key exists, 0 = expired/missing
 
-      for (let i = 0; i < onlineDriverIds.length; i++) {
-        const dId = onlineDriverIds[i];
-        const isActive = results[i * 2]; // node-redis v4 returns [val, val, ...]
-        const locJson = results[i * 2 + 1];
-
-        if (!isActive) {
-          // Driver has been silent for > 10s (timeout)
-          expiredDriverIds.push(dId);
-          continue;
-        }
-
-        // If they have location data, prepare bulk update
-        if (locJson) {
-          try {
-            const loc = JSON.parse(locJson);
-            bulkLocationUpdates.push({
-              updateOne: {
-                filter: { _id: new ObjectId(dId) },
-                update: {
-                  $set: {
-                    latitude: loc.latitude,
-                    longitude: loc.longitude,
-                    last_location_update: new Date(loc.updated_at),
-                    is_online: true,
-                  },
-                },
-                upsert: false,
-              },
-            });
-          } catch (e) { }
-        }
-      }
-
-      // 1. Handle Active Drivers (Bulk Update Locations)
-      if (bulkLocationUpdates.length > 0) {
-        const res = await driversCol.bulkWrite(bulkLocationUpdates, { ordered: false });
-        console.log(`📍 Synced ${res.modifiedCount} active locations`);
-      }
-
-      // 2. Handle Expired Drivers (Auto-Offline)
-      if (expiredDriverIds.length > 0) {
-        console.log(`🔴 [AUTO-OFFLINE] Detected ${expiredDriverIds.length} stale drivers`);
-
-        for (const dId of expiredDriverIds) {
-          // Remove from online set and locations hash
-          await redis.sRem("online_drivers", dId);
-          await redis.hDel("driver_locations", dId);
-
-          // Update DB
+        if (!isAlive) {
+          // Heartbeat TTL expired → driver lost connection
           const res = await driversCol.updateOne(
-            { _id: new ObjectId(dId), is_online: true },
+            { _id: driver._id, is_online: true }, // guard: only update if still online
             { $set: { is_online: false, is_working_today: false } }
           );
 
           if (res.modifiedCount > 0) {
-            console.log(`📉 Driver ${dId} set to offline via heartbeat watcher`);
+            const driverId = driver._id.toString();
+            console.log(`📉 [HEARTBEAT] Driver ${driverId} timed out → offline`);
             if (io) {
-              io.emit("driver_status_updated", { driver_id: dId, is_online: false });
-              io.emit("driver_availability_updated", { driver_id: dId, is_available: false });
+              io.emit("driver_status_updated", { driver_id: driverId, is_online: false });
+              io.emit("driver_availability_updated", { driver_id: driverId, is_available: false });
             }
           }
         }
       }
-
     } catch (err) {
-      console.error("❌ locationSyncWorker error:", err);
+      console.error("❌ heartbeatWatcher error:", err);
     }
-  }, 5000);
+  }, 5000); // Check every 5s — heartbeat TTL is 10s, so max ~15s to detect dropout
 
-  console.log("✅ Location sync worker started (with Auto-Offline)");
+  console.log("✅ Heartbeat watcher started (Auto-Offline, no location required)");
 }
 
 module.exports = { startLocationSyncWorker };
