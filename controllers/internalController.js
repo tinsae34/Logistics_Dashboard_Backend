@@ -72,12 +72,14 @@ module.exports = (io) => {
       console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
 
       const _id = safeObjectId(driver_id);
-      if (_id) {
-        const updateFields = { is_online };
-        // When going offline, also clear availability so the dashboard reflects it
-        if (!is_online) updateFields.is_working_today = false;
-        await collections.driversCol.updateOne({ _id }, { $set: updateFields });
-      }
+      const query = { $or: [] };
+      if (_id) query.$or.push({ _id });
+      query.$or.push({ id: String(driver_id) });
+
+      const updateFields = { is_online };
+      if (!is_online) updateFields.is_working_today = false;
+
+      await collections.driversCol.updateOne(query, { $set: updateFields });
 
       io.emit("driver_status_updated", { driver_id, is_online });
       // Also emit availability update when going offline
@@ -226,12 +228,14 @@ module.exports = (io) => {
       console.log(`📋 Availability Sync: ${driver_id} -> ${is_available ? 'WORKING' : 'OFF'}`);
 
       const _id = safeObjectId(driver_id);
-      if (_id) {
-        await collections.driversCol.updateOne(
-          { _id },
-          { $set: { is_working_today: !!is_available, last_availability_update: new Date() } }
-        );
-      }
+      const query = { $or: [] };
+      if (_id) query.$or.push({ _id });
+      query.$or.push({ id: String(driver_id) });
+
+      await collections.driversCol.updateOne(
+        query,
+        { $set: { is_working_today: !!is_available, last_availability_update: new Date() } }
+      );
 
       io.emit("driver_availability_updated", { driver_id, is_available });
       res.json({ success: true });
