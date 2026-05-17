@@ -196,9 +196,69 @@ function registerSocketHandlers(io) {
       }
     });
 
+    // 6. Presence System Handlers
+    socket.on("driver_online", async ({ driverId }) => {
+      try {
+        const _id = safeObjectId(driverId);
+        if (!_id) return;
+        
+        const now = new Date();
+        await collections.driversCol.updateOne(
+          { _id },
+          { 
+            $set: { 
+              is_online: true, 
+              socket_id: socket.id, 
+              last_seen: now, 
+              last_heartbeat: now 
+            } 
+          }
+        );
+        
+        emitStatusUpdate(io, { _id: driverId, is_online: true, last_seen: now });
+      } catch (err) {
+        console.error("driver_online error:", err);
+      }
+    });
+
+    socket.on("driver_heartbeat", async ({ driverId }) => {
+      try {
+        const _id = safeObjectId(driverId);
+        if (!_id) return;
+        
+        const now = new Date();
+        await collections.driversCol.updateOne(
+          { _id },
+          { $set: { last_seen: now, last_heartbeat: now } }
+        );
+      } catch (err) {
+        console.error("driver_heartbeat error:", err);
+      }
+    });
+
     // 7. Handle Disconnect
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
       console.log(" Client disconnected:", socket.id);
+      try {
+        // Find driver by socket_id and set them offline
+        const driver = await collections.driversCol.findOne({ socket_id: socket.id });
+        if (driver) {
+          const now = new Date();
+          await collections.driversCol.updateOne(
+            { _id: driver._id },
+            { 
+              $set: { 
+                is_online: false, 
+                socket_id: null, 
+                last_seen: now 
+              } 
+            }
+          );
+          emitStatusUpdate(io, { _id: driver._id.toString(), is_online: false, last_seen: now });
+        }
+      } catch (err) {
+        console.error("Disconnect presence error:", err);
+      }
     });
   });
 }
