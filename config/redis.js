@@ -14,15 +14,19 @@ async function initRedis(io) {
 
   try {
     console.log("📡 Connecting Redis...");
+    const parsedUrl = REDIS_URL ? REDIS_URL.trim() : "";
+    const redactedUrl = parsedUrl.replace(/:([^:@]+)@/, ':***@');
+    console.log(`📡 Connecting Redis to: ${redactedUrl}`);
 
-    pubClient = createClient({ 
-      url: REDIS_URL,
-      pingInterval: 10000, // Send PING every 10 seconds to keep connection alive
+    pubClient = createClient({
+      url: parsedUrl,
+      pingInterval: 10000,
       socket: {
+        family: 4, // Force IPv4 (Node 18+ IPv6 resolution often causes ECONNRESET)
         keepAlive: 10000,
         reconnectStrategy: (retries) => {
           console.log(`Redis reconnecting... attempt ${retries}`);
-          return Math.min(retries * 100, 3000); // Exponential backoff max 3s
+          return Math.min(retries * 100, 3000);
         }
       }
     });
