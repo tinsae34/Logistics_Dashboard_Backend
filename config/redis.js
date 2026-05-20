@@ -14,11 +14,10 @@ async function initRedis(io) {
 
   try {
     console.log("📡 Connecting Redis...");
-    let parsedUrl = REDIS_URL ? REDIS_URL.trim() : "";
+    // Remove whitespace and accidental literal quotes from Railway env vars
+    let parsedUrl = REDIS_URL ? REDIS_URL.trim().replace(/^"|"$/g, '').replace(/^'|'$/g, '') : "";
 
-    // Railway's Redis plugin does NOT use ACL (usernames). 
-    // It only expects a password. However, Railway's REDIS_URL includes "default:".
-    // Node-redis strictly sends "AUTH default <password>" which causes WRONGPASS.
+    // Node-redis strictly sends "AUTH default <password>" which causes WRONGPASS on some Railway Redis.
     // We MUST strip "default:" so Node sends standard "AUTH <password>".
     if (parsedUrl.startsWith("redis://default:")) {
       parsedUrl = parsedUrl.replace("redis://default:", "redis://:");
