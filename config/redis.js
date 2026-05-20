@@ -14,7 +14,16 @@ async function initRedis(io) {
 
   try {
     console.log("📡 Connecting Redis...");
-    const parsedUrl = REDIS_URL ? REDIS_URL.trim() : "";
+    let parsedUrl = REDIS_URL ? REDIS_URL.trim() : "";
+
+    // 🔴 CRITICAL FIX FOR RAILWAY: Railway's external TCP proxy (roundhouse.proxy.rlwy.net) 
+    // often resets the connection (ECONNRESET) if Node.js sends the username "default" 
+    // during the authentication handshake (AUTH default <password>). 
+    // Python ignores the username, which is why Python works. We must strip it for Node.
+    if (parsedUrl.startsWith("redis://default:")) {
+      parsedUrl = parsedUrl.replace("redis://default:", "redis://:");
+    }
+
     const redactedUrl = parsedUrl.replace(/:([^:@]+)@/, ':***@');
     console.log(`📡 Connecting Redis to: ${redactedUrl}`);
 
