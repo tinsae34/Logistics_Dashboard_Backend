@@ -15,7 +15,17 @@ async function initRedis(io) {
   try {
     console.log("📡 Connecting Redis...");
 
-    pubClient = createClient({ url: REDIS_URL });
+    pubClient = createClient({ 
+      url: REDIS_URL,
+      pingInterval: 10000, // Send PING every 10 seconds to keep connection alive
+      socket: {
+        keepAlive: 10000,
+        reconnectStrategy: (retries) => {
+          console.log(`Redis reconnecting... attempt ${retries}`);
+          return Math.min(retries * 100, 3000); // Exponential backoff max 3s
+        }
+      }
+    });
     subClient = pubClient.duplicate();
 
     pubClient.on("error", (err) => console.error("Redis pub error:", err));
