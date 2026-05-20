@@ -14,29 +14,32 @@ async function initRedis(io) {
 
   try {
     console.log("📡 Connecting Redis...");
-    // Remove whitespace and accidental literal quotes from Railway env vars
     let parsedUrl = REDIS_URL ? REDIS_URL.trim().replace(/^"|"$/g, '').replace(/^'|'$/g, '') : "";
 
-    // Node-redis strictly sends "AUTH default <password>" which causes WRONGPASS on some Railway Redis.
-    // We MUST strip "default:" so Node sends standard "AUTH <password>".
-    if (parsedUrl.startsWith("redis://default:")) {
-      parsedUrl = parsedUrl.replace("redis://default:", "redis://:");
-    }
+    // 🔴 THE FINAL FIX: 
+    // node-redis v4 has a known bug where if the URL is redis://:password@host
+    // it extracts the username as "" (empty string) and sends `AUTH "" password`.
+    // Railway Redis rejects both "default" and "" usernames. It only wants a raw password.
+    // We must manually extract the password and pass it explicitly without any username.
+    const urlObj = new URL(parsedUrl);
+    const host = urlObj.hostname;
+    const port = urlObj.port ? parseInt(urlObj.port) : 6379;
+    const pwd = urlObj.password ? decodeURIComponent(urlObj.password) : undefined;
 
-    const redactedUrl = parsedUrl.replace(/:([^:@]+)@/, ':***@');
-    console.log(`📡 Connecting Redis to: ${redactedUrl}`);
+    console.log(`📡 Connecting Redis to: redis://${host}:${port}`);
 
     pubClient = createClient({
-      url: parsedUrl,
-      pingInterval: 10000,
       socket: {
-        family: 4, // Force IPv4 (Node 18+ IPv6 resolution often causes ECONNRESET)
+        host: host,
+        port: port,
+        family: 4, // Force IPv4
         keepAlive: 10000,
         reconnectStrategy: (retries) => {
           console.log(`Redis reconnecting... attempt ${retries}`);
           return Math.min(retries * 100, 3000);
         }
-      }
+      },
+      password: pwd
     });
     subClient = pubClient.duplicate();
 
