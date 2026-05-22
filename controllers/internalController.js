@@ -74,8 +74,14 @@ module.exports = (io) => {
       const _id = safeObjectId(driver_id);
       if (_id) {
         const updateFields = { is_online };
-        // When going offline, also clear availability so the dashboard reflects it
-        if (!is_online) updateFields.is_working_today = false;
+        if (is_online) {
+          const now = new Date();
+          updateFields.last_heartbeat = now;
+          updateFields.last_seen = now;
+        } else {
+          // When going offline, also clear availability so the dashboard reflects it
+          updateFields.is_working_today = false;
+        }
         await collections.driversCol.updateOne({ _id }, { $set: updateFields });
       }
 
