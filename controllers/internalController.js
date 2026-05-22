@@ -128,6 +128,20 @@ module.exports = (io) => {
         updated_at: timestamp,
       });
 
+      const _id = safeObjectId(driver_id);
+      if (_id) {
+        await collections.driversCol.updateOne(
+          { _id },
+          {
+            $set: {
+              latitude: parseFloat(latitude),
+              longitude: parseFloat(longitude),
+              last_location_update: new Date(),
+            }
+          }
+        ).catch(e => console.error("❌ Error updating Mongo location fallback:", e));
+      }
+
       console.log(`📍 Driver Location Sync (HTTP): ${driver_id} at ${latitude},${longitude}`);
 
       res.json({ success: true });

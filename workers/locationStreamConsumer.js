@@ -46,6 +46,27 @@ function startLocationStream(io) {
                 // Store latest state
                 driverCache.set(id, data);
 
+                // Update MongoDB driversCol to persist coordinates on reload
+                try {
+                    const { collections } = require("../config/db");
+                    const { safeObjectId } = require("../utils/helpers");
+                    const _id = safeObjectId(id);
+                    if (_id && collections?.driversCol) {
+                        collections.driversCol.updateOne(
+                            { _id },
+                            {
+                                $set: {
+                                    latitude: parseFloat(data.latitude),
+                                    longitude: parseFloat(data.longitude),
+                                    last_location_update: new Date(data.updated_at || new Date())
+                                }
+                            }
+                        ).catch(e => console.error("❌ Error updating Mongo location in worker:", e));
+                    }
+                } catch (e) {
+                    console.error("❌ Error updating Mongo location setup:", e);
+                }
+
                 // ✅ ACK after successful processing
                 toAck.push(msg.id);
             }
@@ -89,7 +110,15 @@ function startLocationStream(io) {
     // ✅ Single global emitter (correct way)
     setInterval(() => {
         for (const [id, data] of driverCache) {
+            // Emit both versions for full backwards and forwards compatibility
             io.to("admin_room").emit("driver_location_update", data);
+            io.to("admin_room").emit("driver_location_updated", {
+                driver_id: String(id),
+                latitude: parseFloat(data.latitude),
+                longitude: parseFloat(data.longitude),
+                timestamp: data.updated_at || data.timestamp || new Date().toISOString(),
+                updated_at: data.updated_at || data.timestamp || new Date().toISOString(),
+            });
         }
     }, EMIT_INTERVAL_MS);
 
