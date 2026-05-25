@@ -34,8 +34,8 @@ module.exports = (io) => {
       const updatedDoc = (result && result.value) ? result.value : result;
 
       if (updatedDoc) {
-        const sanitized = { 
-          ...updatedDoc, 
+        const sanitized = {
+          ...updatedDoc,
           _id: updatedDoc._id.toString(),
           order_id: updatedDoc._id.toString() // Ensure order_id is present for Dashboard mapping
         };
@@ -48,9 +48,9 @@ module.exports = (io) => {
       } else {
         console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
         // Fallback: Notify dashboard even if DB update failed (could be race condition)
-        const fallbackData = { 
-          ...updates, 
-          _id: String(_id), 
+        const fallbackData = {
+          ...updates,
+          _id: String(_id),
           order_id: String(_id) // Include both for safety
         };
         io.emit("order_status_updated", fallbackData);
@@ -72,20 +72,27 @@ module.exports = (io) => {
       console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
 
       const _id = safeObjectId(driver_id);
+      const now = new Date();
+      const updateFields = { is_online };
+
       if (_id) {
-        const updateFields = { is_online };
         if (is_online) {
-          const now = new Date();
           updateFields.last_heartbeat = now;
           updateFields.last_seen = now;
         } else {
-          // When going offline, also clear availability so the dashboard reflects it
+          // When going offline, set last_seen to now and clear availability
+          updateFields.last_seen = now;
           updateFields.is_working_today = false;
         }
         await collections.driversCol.updateOne({ _id }, { $set: updateFields });
       }
 
-      io.emit("driver_status_updated", { driver_id, is_online });
+      io.emit("driver_status_updated", {
+        driver_id,
+        is_online,
+        last_seen: updateFields.last_seen || now
+      });
+
       // Also emit availability update when going offline
       if (!is_online) {
         io.emit("driver_availability_updated", { driver_id, is_available: false });
