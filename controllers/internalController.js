@@ -105,9 +105,11 @@ module.exports = (io) => {
   };
 
   // Real-time location relay: called by Python Flask once per throttle window (max every 5s per driver).
-  // Broadcasts coordinates to the dashboard via Socket.IO immediately.
-  // MongoDB lat/lng persistence is handled in bulk every 15s by the locationSync worker —
-  // no DB write here keeps this endpoint at near-zero latency.
+  // Publishes to Redis Stream for processing by LocationManager.
+  // LocationManager handles:
+  // - Broadcasting to dashboard via Socket.IO
+  // - Batched MongoDB persistence
+  // - Deduplication and caching
   const driverLocation = async (req, res) => {
     try {
       const { driver_id, latitude, longitude, accuracy, timestamp } = req.body;
@@ -115,19 +117,26 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
-      const ts = timestamp || new Date().toISOString();
+      const { getLocationManager } = require("../workers");
+      const locationManager = getLocationManager();
 
-      // Broadcast to all dashboard clients for live map updates
-      io.emit("driver_location_updated", {
-        driver_id: String(driver_id),
-        latitude: parseFloat(latitude),
-        longitude: parseFloat(longitude),
-        accuracy: accuracy != null ? parseFloat(accuracy) : null,
-        timestamp: ts,
-        updated_at: ts,
-      });
-
-      res.json({ success: true });
+      if (locationManager) {
+        const ts = timestamp || new Date().toISOString();
+        await locationManager.publishLocation(driver_id, latitude, longitude, accuracy, ts);
+        res.json({ success: true });
+      } else {
+        // Fallback: direct broadcast if LocationManager not available
+        const ts = timestamp || new Date().toISOString();
+        io.emit("driver_location_updated", {
+          driver_id: String(driver_id),
+          latitude: parseFloat(latitude),
+          longitude: parseFloat(longitude),
+          accuracy: accuracy != null ? parseFloat(accuracy) : null,
+          timestamp: ts,
+          updated_at: ts,
+        });
+        res.json({ success: true, fallback: true });
+      }
     } catch (err) {
       console.error("driverLocation error:", err);
       res.status(500).json({ error: "Failed" });

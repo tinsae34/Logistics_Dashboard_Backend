@@ -16,7 +16,11 @@ const collections = {
 
 async function initDb() {
   console.log(`📡 Connecting to MongoDB`);
-  const client = new MongoClient(MONGO_URI);
+  const client = new MongoClient(MONGO_URI, {
+    maxPoolSize: 200,
+    minPoolSize: 10,
+    maxIdleTimeMS: 30000
+  });
   await client.connect();
 
   const ordersDB = client.db(ORDERS_DB);

@@ -1,8 +1,9 @@
 const jwt = require("jsonwebtoken");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate } = require("../utils/helpers");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/firebaseService");
+const { getPresenceManager } = require("../workers");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 /**
@@ -29,7 +30,6 @@ function registerSocketHandlers(io) {
     console.log(`🔒 Secure Connection: ${socket.user.email} (${socket.id})`);
 
     // Dashboard clients (Admins/Support) should join the admin room for global updates
-    // (e.g., location pings from Python)
     if (["admin", "support", "dispatcher", "call-center"].includes(socket.user.role?.toLowerCase())) {
       socket.join("admin_room");
       console.log(`🛡️ Admin joined admin_room: ${socket.user.email}`);
@@ -39,7 +39,7 @@ function registerSocketHandlers(io) {
     socket.on("join_driver", (driverId) => {
       if (!driverId) return;
       socket.join(driverId);
-      console.log(` Driver joined room: ${driverId}`);
+      console.log(`🚗 Driver joined room: ${driverId}`);
     });
 
     socket.on("join_admin", () => {
@@ -58,7 +58,7 @@ function registerSocketHandlers(io) {
 
         io.emit("order_created", { ...saved, _id: saved._id.toString() });
       } catch (err) {
-        console.error(" new_order broadcast failed:", err);
+        console.error("❌ new_order broadcast failed:", err);
       }
     });
 
@@ -142,7 +142,7 @@ function registerSocketHandlers(io) {
           }
 
           if (!notified) {
-            console.error("gave up notifying Python worker after 3 attempts");
+            console.error("❌ Gave up notifying Python worker after 3 attempts");
             if (driver.fcm_token) {
               sendPushNotification(
                 driver.fcm_token,
@@ -196,26 +196,15 @@ function registerSocketHandlers(io) {
       }
     });
 
-    // 6. Presence System Handlers
+    // 6. Presence System Handlers - Use PresenceManager
     socket.on("driver_online", async ({ driverId }) => {
       try {
-        const _id = safeObjectId(driverId);
-        if (!_id) return;
+        if (!driverId) return;
 
-        const now = new Date();
-        await collections.driversCol.updateOne(
-          { _id },
-          {
-            $set: {
-              is_online: true,
-              socket_id: socket.id,
-              last_seen: now,
-              last_heartbeat: now
-            }
-          }
-        );
-
-        emitDriverStatusUpdate(io, { _id: driverId, is_online: true, last_seen: now });
+        const presenceManager = getPresenceManager();
+        if (presenceManager) {
+          await presenceManager.setDriverOnline(driverId);
+        }
       } catch (err) {
         console.error("driver_online error:", err);
       }
@@ -223,38 +212,28 @@ function registerSocketHandlers(io) {
 
     socket.on("driver_heartbeat", async ({ driverId }) => {
       try {
-        const _id = safeObjectId(driverId);
-        if (!_id) return;
+        if (!driverId) return;
 
-        const now = new Date();
-        await collections.driversCol.updateOne(
-          { _id },
-          { $set: { last_seen: now, last_heartbeat: now } }
-        );
+        const presenceManager = getPresenceManager();
+        if (presenceManager) {
+          await presenceManager.refreshHeartbeat(driverId);
+        }
       } catch (err) {
         console.error("driver_heartbeat error:", err);
       }
     });
 
-    // 7. Handle Disconnect
+    // 7. Handle Disconnect - Use PresenceManager
     socket.on("disconnect", async () => {
-      console.log(" Client disconnected:", socket.id);
+      console.log("🔌 Client disconnected:", socket.id);
       try {
-        // Find driver by socket_id and set them offline
+        // Find driver by socket_id
         const driver = await collections.driversCol.findOne({ socket_id: socket.id });
         if (driver) {
-          const now = new Date();
-          await collections.driversCol.updateOne(
-            { _id: driver._id },
-            {
-              $set: {
-                is_online: false,
-                socket_id: null,
-                last_seen: now
-              }
-            }
-          );
-          emitDriverStatusUpdate(io, { _id: driver._id.toString(), is_online: false, last_seen: now });
+          const presenceManager = getPresenceManager();
+          if (presenceManager) {
+            await presenceManager.setDriverOffline(driver._id.toString());
+          }
         }
       } catch (err) {
         console.error("Disconnect presence error:", err);

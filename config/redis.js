@@ -24,7 +24,15 @@ async function initRedis(io) {
     await pubClient.connect();
     await subClient.connect();
 
-    // ✅ ONLY PURPOSE: Socket.IO scaling
+    // Enable keyspace notifications for TTL expiration events
+    try {
+      await pubClient.configSet("notify-keyspace-events", "Ex");
+      console.log("✅ Redis keyspace notifications enabled (Ex)");
+    } catch (err) {
+      console.warn("⚠️ Could not enable keyspace notifications:", err.message);
+    }
+
+    // Socket.IO scaling adapter
     io.adapter(createAdapter(pubClient, subClient));
 
     console.log("✅ Socket.IO Redis adapter active");
@@ -39,7 +47,12 @@ function getPubClient() {
   return pubClient;
 }
 
+function getSubClient() {
+  return subClient;
+}
+
 module.exports = {
   initRedis,
   getPubClient,
+  getSubClient,
 };
