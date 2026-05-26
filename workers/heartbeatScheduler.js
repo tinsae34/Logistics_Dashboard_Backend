@@ -1,12 +1,12 @@
 const { collections } = require("../config/db");
-const { emitDriverStatusUpdate } = require("../utils/helpers");
+const { emitStatusUpdate } = require("../utils/helpers");
 
 function startHeartbeatScheduler(io) {
-  // Run every 15 seconds for sub-minute offline status updates
+  // Run every 30 seconds
   setInterval(async () => {
     const now = new Date();
-    // Threshold: 30 seconds ago (aligns with fast native heartbeat interval)
-    const threshold = new Date(now.getTime() - 30 * 1000);
+    // Threshold: 90 seconds ago
+    const threshold = new Date(now.getTime() - 90 * 1000);
 
     try {
       const { driversCol } = collections;
@@ -25,15 +25,18 @@ function startHeartbeatScheduler(io) {
             { $set: { is_online: false, last_seen: now, socket_id: null } }
           );
           
-          // Broadcast status change using the correct driver status function
-          emitDriverStatusUpdate(io, driver._id.toString(), false, now);
+          // Broadcast status change
+          emitStatusUpdate(io, { 
+            _id: driver._id.toString(), 
+            is_online: false, 
+            last_seen: now 
+          });
         }
       }
     } catch (err) {
       console.error("Heartbeat scheduler error:", err);
     }
-  }, 15 * 1000);
+  }, 30 * 1000);
 }
 
 module.exports = { startHeartbeatScheduler };
-

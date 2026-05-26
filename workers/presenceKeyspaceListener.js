@@ -50,12 +50,12 @@ async function startPresenceKeyspaceListener(driversCol, io) {
             },
           });
 
-          io.to("admin_room").emit("driver_status_updated", {
+          io.emit("driver_status_updated", {
             driver_id: driverId,
             is_online: false,
-            last_seen: now.toISOString(),
+            last_seen: now,
           });
-          io.to("admin_room").emit("driver_availability_updated", {
+          io.emit("driver_availability_updated", {
             driver_id: driverId,
             is_available: false,
           });
