@@ -4,6 +4,7 @@ const { initRedis } = require("./config/redis");
 const { registerSocketHandlers } = require("./sockets");
 const { startLocationSyncWorker } = require("./workers/locationSync");
 const { startHeartbeatScheduler } = require("./workers/heartbeatScheduler");
+const { startPresenceKeyspaceListener } = require("./workers/presenceKeyspaceListener");
 
 // Routes (io is injected where needed for real-time events)
 const orderRoutes = require("./routes/orderRoutes")(io);
@@ -38,6 +39,7 @@ const PORT = process.env.PORT || 5001;
 
   // 5. Start background workers
   startLocationSyncWorker(collections.driversCol, io);
+  startPresenceKeyspaceListener(collections.driversCol, io);
   startHeartbeatScheduler(io);
 
   // 6. Start server

@@ -47,4 +47,20 @@ const emitStatusUpdate = (io, order) => {
   });
 };
 
-module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate };
+/**
+ * Emit driver_status_updated for driver presence changes.
+ * @param {import("socket.io").Server} io
+ * @param {string} driverId
+ * @param {boolean} isOnline
+ * @param {Date|string} lastSeen
+ */
+const emitDriverStatusUpdate = (io, driverId, isOnline, lastSeen) => {
+  io.to("admin_room").emit("driver_status_updated", {
+    driver_id: String(driverId),
+    is_online: isOnline,
+    last_seen: lastSeen ? new Date(lastSeen).toISOString() : new Date().toISOString(),
+  });
+};
+
+module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate };
+

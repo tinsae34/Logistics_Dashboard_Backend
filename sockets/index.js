@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/firebaseService");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
@@ -215,7 +215,7 @@ function registerSocketHandlers(io) {
           }
         );
         
-        emitStatusUpdate(io, { _id: driverId, is_online: true, last_seen: now });
+        emitDriverStatusUpdate(io, driverId, true, now);
       } catch (err) {
         console.error("driver_online error:", err);
       }
@@ -254,7 +254,7 @@ function registerSocketHandlers(io) {
               } 
             }
           );
-          emitStatusUpdate(io, { _id: driver._id.toString(), is_online: false, last_seen: now });
+          emitDriverStatusUpdate(io, driver._id.toString(), false, now);
         }
       } catch (err) {
         console.error("Disconnect presence error:", err);

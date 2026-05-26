@@ -24,13 +24,13 @@ function startLocationSyncWorker(driversCol, io) {
 
       const bulk = [];
       const expiredDriverIds = [];
+      const activeLocations = []; // ← track for dashboard emit
 
       for (let i = 0; i < entries.length; i++) {
         const [driver_id, json] = entries[i];
-        const isActive = ttlResults[i][1]; // 1 if exists, 0 if not
+        const isActive = ttlResults[i]; // Redis v4 returns a simple flat array of results
 
         if (!isActive) {
-          // Driver has been silent for > 60s (LOCATION_TTL_SECONDS)
           expiredDriverIds.push(driver_id);
           continue;
         }
@@ -42,6 +42,9 @@ function startLocationSyncWorker(driversCol, io) {
           continue;
         }
 
+        // Collect for dashboard broadcast
+        activeLocations.push({ driver_id, loc });
+
         bulk.push({
           updateOne: {
             filter: { _id: driver_id },
@@ -49,8 +52,8 @@ function startLocationSyncWorker(driversCol, io) {
               $set: {
                 latitude: loc.latitude,
                 longitude: loc.longitude,
-                last_location_update: new Date(loc.updated_at),
-                is_online: true, // They are active in Redis, so they are online
+                last_location_update: new Date(loc.updated_at || new Date()),
+                is_online: true,
               },
             },
             upsert: false,
@@ -58,32 +61,33 @@ function startLocationSyncWorker(driversCol, io) {
         });
       }
 
-      // 1. Handle Active Drivers (Bulk Update Locations)
+      // 1. Bulk update MongoDB
       if (bulk.length > 0) {
         const result = await driversCol.bulkWrite(bulk, { ordered: false });
         console.log(`📍 Synced ${result.modifiedCount}/${bulk.length} active drivers`);
       }
 
-      // 2. Handle Expired Drivers (Auto-Offline)
+      // 2. ✅ Broadcast live locations to dashboard map
+      if (io && activeLocations.length > 0) {
+        for (const { driver_id, loc } of activeLocations) {
+          io.to("admin_room").emit("driver_location_updated", {
+            driver_id: String(driver_id),
+            latitude: parseFloat(loc.latitude),
+            longitude: parseFloat(loc.longitude),
+            timestamp: loc.updated_at || new Date().toISOString(),
+            updated_at: loc.updated_at || new Date().toISOString(),
+          });
+        }
+      }
+
+      // 3. Remove expired driver location hash entries
       if (expiredDriverIds.length > 0) {
-        console.log(`🔴 [AUTO-OFFLINE] Detected ${expiredDriverIds.length} stale drivers`);
-
+        console.log(`🔄 [LOCATION CLEANUP] Removing ${expiredDriverIds.length} stale driver locations`);
         for (const dId of expiredDriverIds) {
-          // Remove from the hash so we don't keep processing them every 15s
           await redis.hDel("driver_locations", dId);
-
-          // Update DB
-          const res = await driversCol.updateOne(
-            { _id: dId, is_online: true }, // Only update if they were online
-            { $set: { is_online: false, is_working_today: false } }
-          );
-
-          if (res.modifiedCount > 0) {
-            console.log(`📉 Driver ${dId} set to offline via timeout watcher`);
-            if (io) {
-              io.emit("driver_status_updated", { driver_id: dId, is_online: false });
-              io.emit("driver_availability_updated", { driver_id: dId, is_available: false });
-            }
+          // Also notify dashboard to remove stale marker
+          if (io) {
+            io.to("admin_room").emit("driver_location_removed", { driver_id: dId });
           }
         }
       }
@@ -91,9 +95,9 @@ function startLocationSyncWorker(driversCol, io) {
     } catch (err) {
       console.error("❌ locationSyncWorker error:", err);
     }
-  }, 5000);
+  }, 3000); // ← reduced from 5000ms to 3000ms for smoother map updates
 
-  console.log("✅ Location sync worker started (with Auto-Offline)");
+  console.log("✅ Location sync worker started (with real-time dashboard broadcast)");
 }
 
 module.exports = { startLocationSyncWorker };
