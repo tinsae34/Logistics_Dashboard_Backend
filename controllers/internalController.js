@@ -105,8 +105,11 @@ module.exports = (io) => {
   };
 
   // Real-time location relay: called by Python Flask once per throttle window (max every 5s per driver).
-  // Python backend handles location updates and publishes to Redis Stream.
-  // Node.js just broadcasts to dashboard for real-time display.
+  // Publishes to Redis Stream for processing by LocationManager.
+  // LocationManager handles:
+  // - Broadcasting to dashboard via Socket.IO
+  // - Batched MongoDB persistence
+  // - Deduplication and caching
   const driverLocation = async (req, res) => {
     try {
       const { driver_id, latitude, longitude, accuracy, timestamp } = req.body;
@@ -114,168 +117,171 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
-      const ts = timestamp || new Date().toISOString();
+      const { getLocationManager } = require("../workers");
+      const locationManager = getLocationManager();
 
-      // Broadcast to all dashboard clients for live map updates
-      io.emit("driver_location_updated", {
-        driver_id: String(driver_id),
-        latitude: parseFloat(latitude),
-        longitude: parseFloat(longitude),
-        accuracy: accuracy != null ? parseFloat(accuracy) : null,
-        timestamp: ts,
-        updated_at: ts,
-      });
-
-      res.json({ success: true });
+      if (locationManager) {
+        const ts = timestamp || new Date().toISOString();
+        await locationManager.publishLocation(driver_id, latitude, longitude, accuracy, ts);
+        res.json({ success: true });
+      } else {
+        // Fallback: direct broadcast if LocationManager not available
+        const ts = timestamp || new Date().toISOString();
+        io.emit("driver_location_updated", {
+          driver_id: String(driver_id),
+          latitude: parseFloat(latitude),
+          longitude: parseFloat(longitude),
+          accuracy: accuracy != null ? parseFloat(accuracy) : null,
+          timestamp: ts,
+          updated_at: ts,
+        });
+        res.json({ success: true, fallback: true });
+      }
     } catch (err) {
       console.error("driverLocation error:", err);
       res.status(500).json({ error: "Failed" });
     }
   };
-  console.error("driverLocation error:", err);
-  res.status(500).json({ error: "Failed" });
-}
+
+  // Sync new order from Python Backend (Mini App)
+  const newOrderSync = async (req, res) => {
+    try {
+      const { order_id } = req.body;
+      const _id = safeObjectId(order_id);
+      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+      const order = await collections.ordersCol.findOne({ _id });
+      if (!order) return res.status(404).json({ error: "Order not found" });
+
+      const sanitized = { ...order, _id: order._id.toString() };
+      io.emit("order_created", sanitized);
+      console.log(`🚀 Real-time broadcast for new order: ${order_id}`);
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("❌ New order sync error:", err);
+      res.status(500).json({ error: "Sync failed" });
+    }
   };
 
-// Sync new order from Python Backend (Mini App)
-const newOrderSync = async (req, res) => {
-  try {
-    const { order_id } = req.body;
-    const _id = safeObjectId(order_id);
-    if (!_id) return res.status(400).json({ error: "Invalid ID" });
-
-    const order = await collections.ordersCol.findOne({ _id });
-    if (!order) return res.status(404).json({ error: "Order not found" });
-
-    const sanitized = { ...order, _id: order._id.toString() };
-    io.emit("order_created", sanitized);
-    console.log(`🚀 Real-time broadcast for new order: ${order_id}`);
-
-    res.json({ success: true });
-  } catch (err) {
-    console.error("❌ New order sync error:", err);
-    res.status(500).json({ error: "Sync failed" });
-  }
-};
-
-// Broadcast delivery to ALL online drivers (proxy to Python)
-const broadcastToAllDrivers = async (req, res) => {
-  try {
-    const { delivery_id } = req.body;
-    if (!delivery_id) {
-      return res.status(400).json({ success: false, message: "Missing delivery_id" });
-    }
-
-    console.log(`📢 Broadcasting delivery ${delivery_id} to all online drivers...`);
-
-    const response = await axios.post(
-      `${PYTHON_BACKEND_URL}/api/internal/notify_all_drivers`,
-      { delivery_id },
-      { headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" } }
-    );
-
-    const count = response.data?.notified_count ?? 0;
-    console.log(`✅ Broadcast sent to ${count} drivers for delivery ${delivery_id}`);
-    return res.json({ success: true, notified_count: count });
-  } catch (error) {
-    console.error("❌ Broadcast to all drivers failed:", error.message);
-    return res.status(500).json({ success: false, error: error.message });
-  }
-};
-
-// Notify driver app proxy to Python
-const notifyDriverApp = async (req, res) => {
-  try {
-    const { delivery_id, driver_id } = req.body;
-    if (!delivery_id || !driver_id) {
-      return res.status(400).json({ success: false, message: "Missing ID info" });
-    }
-
-    let order;
-    order = await collections.ordersCol.findOne({ _id: delivery_id });
-    if (!order) {
-      try {
-        order = await collections.ordersCol.findOne({ _id: new ObjectId(delivery_id) });
-      } catch (err) {
-        console.log("Invalid ObjectId format, skipping check.");
+  // Broadcast delivery to ALL online drivers (proxy to Python)
+  const broadcastToAllDrivers = async (req, res) => {
+    try {
+      const { delivery_id } = req.body;
+      if (!delivery_id) {
+        return res.status(400).json({ success: false, message: "Missing delivery_id" });
       }
-    }
 
-    if (!order) {
-      console.log(` Order ${delivery_id} NOT FOUND in any format.`);
-      return res.status(404).json({ success: false, message: "Order not found in Database" });
-    }
+      console.log(`📢 Broadcasting delivery ${delivery_id} to all online drivers...`);
 
-    console.log(`Order Found! Forwarding to Python: ${PYTHON_BACKEND_URL}/api/internal/notify_driver`);
-    const response = await axios.post(
-      `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
-      { delivery_id, driver_id },
-      {
-        headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
-        timeout: 10000,
-      }
-    );
-
-    return res.json(response.data);
-  } catch (error) {
-    console.error(" Node Proxy Error:", error.message);
-    return res.status(500).json({ success: false, error: error.message });
-  }
-};
-
-// Sync availability from Python Backend — persists to DB so refreshes show correct state
-const syncAvailability = async (req, res) => {
-  try {
-    const { driver_id, is_available } = req.body;
-    if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
-
-    console.log(`📋 Availability Sync: ${driver_id} -> ${is_available ? 'WORKING' : 'OFF'}`);
-
-    const _id = safeObjectId(driver_id);
-    if (_id) {
-      await collections.driversCol.updateOne(
-        { _id },
-        { $set: { is_working_today: !!is_available, last_availability_update: new Date() } }
+      const response = await axios.post(
+        `${PYTHON_BACKEND_URL}/api/internal/notify_all_drivers`,
+        { delivery_id },
+        { headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" } }
       );
+
+      const count = response.data?.notified_count ?? 0;
+      console.log(`✅ Broadcast sent to ${count} drivers for delivery ${delivery_id}`);
+      return res.json({ success: true, notified_count: count });
+    } catch (error) {
+      console.error("❌ Broadcast to all drivers failed:", error.message);
+      return res.status(500).json({ success: false, error: error.message });
     }
+  };
 
-    io.emit("driver_availability_updated", { driver_id, is_available });
-    res.json({ success: true });
-  } catch (err) {
-    console.error("sync-availability error:", err);
-    res.status(500).json({ error: "Failed" });
-  }
-};
+  // Notify driver app proxy to Python
+  const notifyDriverApp = async (req, res) => {
+    try {
+      const { delivery_id, driver_id } = req.body;
+      if (!delivery_id || !driver_id) {
+        return res.status(400).json({ success: false, message: "Missing ID info" });
+      }
 
-// Update Driver Availability (Daily Check-in from Driver App)
-const updateAvailability = async (req, res) => {
-  try {
-    const _id = safeObjectId(req.params.id);
-    if (!_id) return res.status(400).json({ error: "Invalid ID" });
-
-    const { is_available } = req.body;
-    await collections.driversCol.updateOne(
-      { _id },
-      {
-        $set: {
-          is_working_today: !!is_available,
-          last_availability_update: new Date()
+      let order;
+      order = await collections.ordersCol.findOne({ _id: delivery_id });
+      if (!order) {
+        try {
+          order = await collections.ordersCol.findOne({ _id: new ObjectId(delivery_id) });
+        } catch (err) {
+          console.log("Invalid ObjectId format, skipping check.");
         }
       }
-    );
 
-    console.log(`✅ Driver ${req.params.id} availability updated: ${is_available}`);
-    io.emit("driver_availability_updated", { driver_id: req.params.id, is_available });
-    res.json({ success: true });
-  } catch (err) {
-    console.error("updateAvailability error:", err);
-    res.status(500).json({ error: "Internal server error" });
-  }
-};
+      if (!order) {
+        console.log(` Order ${delivery_id} NOT FOUND in any format.`);
+        return res.status(404).json({ success: false, message: "Order not found in Database" });
+      }
 
-return {
-  statusSync, driverStatusSync, driverLocation,
-  newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
-  broadcastToAllDrivers,
-};
+      console.log(`Order Found! Forwarding to Python: ${PYTHON_BACKEND_URL}/api/internal/notify_driver`);
+      const response = await axios.post(
+        `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
+        { delivery_id, driver_id },
+        {
+          headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
+          timeout: 10000,
+        }
+      );
+
+      return res.json(response.data);
+    } catch (error) {
+      console.error(" Node Proxy Error:", error.message);
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  };
+
+  // Sync availability from Python Backend — persists to DB so refreshes show correct state
+  const syncAvailability = async (req, res) => {
+    try {
+      const { driver_id, is_available } = req.body;
+      if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
+
+      console.log(`📋 Availability Sync: ${driver_id} -> ${is_available ? 'WORKING' : 'OFF'}`);
+
+      const _id = safeObjectId(driver_id);
+      if (_id) {
+        await collections.driversCol.updateOne(
+          { _id },
+          { $set: { is_working_today: !!is_available, last_availability_update: new Date() } }
+        );
+      }
+
+      io.emit("driver_availability_updated", { driver_id, is_available });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("sync-availability error:", err);
+      res.status(500).json({ error: "Failed" });
+    }
+  };
+
+  // Update Driver Availability (Daily Check-in from Driver App)
+  const updateAvailability = async (req, res) => {
+    try {
+      const _id = safeObjectId(req.params.id);
+      if (!_id) return res.status(400).json({ error: "Invalid ID" });
+
+      const { is_available } = req.body;
+      await collections.driversCol.updateOne(
+        { _id },
+        {
+          $set: {
+            is_working_today: !!is_available,
+            last_availability_update: new Date()
+          }
+        }
+      );
+
+      console.log(`✅ Driver ${req.params.id} availability updated: ${is_available}`);
+      io.emit("driver_availability_updated", { driver_id: req.params.id, is_available });
+      res.json({ success: true });
+    } catch (err) {
+      console.error("updateAvailability error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+
+  return {
+    statusSync, driverStatusSync, driverLocation,
+    newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
+    broadcastToAllDrivers,
+  };
 };
