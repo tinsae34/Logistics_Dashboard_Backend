@@ -31,11 +31,52 @@ async function startPresenceKeyspaceListener(driversCol, io) {
     await subscriber.pSubscribe("__keyevent@0__:expired", async (message) => {
       if (!message) return;
 
+      if (message.startsWith("driver_presence:")) {
+        const driverId = message.split(":")[1];
+        if (!driverId) return;
+
+        try {
+          const objectId = safeObjectId(driverId);
+          const filter = objectId ? { _id: objectId } : { _id: driverId };
+          const now = new Date();
+          const driver = await driversCol.findOne(filter);
+          if (!driver || !driver.is_online) return;
+
+          await driversCol.updateOne(filter, {
+            $set: {
+              is_online: false,
+              is_working_today: false,
+              last_seen: now,
+            },
+          });
+
+          io.emit("driver_status_updated", {
+            driver_id: driverId,
+            is_online: false,
+            last_seen: now,
+          });
+          io.emit("driver_availability_updated", {
+            driver_id: driverId,
+            is_available: false,
+          });
+
+          console.log(`🔴 Redis keyspace expired presence for driver ${driverId}. Marked offline.`);
+        } catch (err) {
+          console.error("❌ Presence expiration handler error:", err);
+        }
+      }
+
       if (message.startsWith("driver_location_ttl:")) {
         const driverId = message.split(":")[1];
         if (!driverId) return;
 
-        io.emit("driver_location_removed", { driver_id: driverId });
+        try {
+          await cleanup.hDel("driver_locations", driverId);
+          io.emit("driver_location_removed", { driver_id: driverId });
+          console.log(`🧹 Redis keyspace expired location for driver ${driverId}. Removed stale map entry.`);
+        } catch (err) {
+          console.error("❌ Location expiration cleanup error:", err);
+        }
       }
     });
 

@@ -2,7 +2,9 @@ const { app, server, io } = require("./app");
 const { initDb, collections } = require("./config/db");
 const { initRedis } = require("./config/redis");
 const { registerSocketHandlers } = require("./sockets");
-const { initializeWorkers } = require("./workers");
+const { startLocationSyncWorker } = require("./workers/locationSync");
+const { startHeartbeatScheduler } = require("./workers/heartbeatScheduler");
+const { startPresenceKeyspaceListener } = require("./workers/presenceKeyspaceListener");
 
 // Routes (io is injected where needed for real-time events)
 const orderRoutes = require("./routes/orderRoutes")(io);
@@ -19,7 +21,7 @@ const PORT = process.env.PORT || 5001;
   // 1. Connect MongoDB + create indexes
   await initDb();
 
-  // 2. Connect Redis + wire Socket.IO adapter + enable keyspace notifications
+  // 2. Connect Redis + wire Socket.IO adapter
   await initRedis(io);
 
   // 3. Register HTTP routes - Order matters, but we now use explicit protection
@@ -35,8 +37,10 @@ const PORT = process.env.PORT || 5001;
   // 4. Register Socket.IO handlers
   registerSocketHandlers(io);
 
-  // 5. Initialize unified worker system (Presence + Location managers)
-  await initializeWorkers(collections.driversCol, io);
+  // 5. Start background workers
+  startLocationSyncWorker(collections.driversCol, io);
+  startPresenceKeyspaceListener(collections.driversCol, io);
+  startHeartbeatScheduler(io);
 
   // 6. Start server
   server.listen(PORT, () =>

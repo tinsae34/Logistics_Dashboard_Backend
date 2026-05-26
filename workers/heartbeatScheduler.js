@@ -10,7 +10,7 @@ function startHeartbeatScheduler(io) {
 
     try {
       const { driversCol } = collections;
-      
+
       // Find drivers who are online but haven't sent a heartbeat recently
       const staleDrivers = await driversCol.find({
         is_online: true,
@@ -24,12 +24,12 @@ function startHeartbeatScheduler(io) {
             { _id: driver._id },
             { $set: { is_online: false, last_seen: now, socket_id: null } }
           );
-          
+
           // Broadcast status change to dashboard
-          emitDriverStatusUpdate(io, { 
-            _id: driver._id.toString(), 
-            is_online: false, 
-            last_seen: now 
+          emitDriverStatusUpdate(io, {
+            _id: driver._id.toString(),
+            is_online: false,
+            last_seen: now
           });
         }
       }
