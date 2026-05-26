@@ -104,57 +104,47 @@ module.exports = (io) => {
     }
   };
 
-  // HTTP fallback for driver location from Python worker
+  // Real-time location relay: called by Python Flask on every GPS update from the driver app.
+  // Receives coordinates, persists to MongoDB, and immediately broadcasts to the dashboard via Socket.IO.
   const driverLocation = async (req, res) => {
     try {
-      const { driver_id, latitude, longitude } = req.body;
+      const { driver_id, latitude, longitude, accuracy, timestamp } = req.body;
       if (!driver_id || latitude == null || longitude == null) {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
-      const redis = getPubClient(); // add this import at the top of the file
-      const timestamp = new Date().toISOString();
+      const ts = timestamp || new Date().toISOString();
+      const now = new Date();
 
-      if (redis) {
-        // Write directly to the hash snapshot — stream is unavailable
-        // (this endpoint is only called when Python's Redis publish fails)
-        const payload = JSON.stringify({ driver_id, latitude, longitude, updated_at: timestamp });
-        await redis.hSet("driver_locations", String(driver_id), payload);
-        // Keep TTL alive so get_all_driver_locations doesn't filter this driver out
-        await redis.set(`driver_location_ttl:${driver_id}`, "1", { EX: 60 });
-      }
-
-      // Still emit to dashboard directly since we're bypassing the stream
-      // Using global io.emit to ensure all admins receive it regardless of room status for now,
-      // but targeting "admin_room" is better practice if rooms are joined.
-      io.to("admin_room").emit("driver_location_updated", {
-        driver_id: String(driver_id),
-        latitude,
-        longitude,
-        timestamp: timestamp, // Match Dashboard expectation
-        updated_at: timestamp,
-      });
-
+      // Persist to MongoDB so the map shows current coords on page refresh
       const _id = safeObjectId(driver_id);
       if (_id) {
-        await collections.driversCol.updateOne(
+        collections.driversCol.updateOne(
           { _id },
           {
             $set: {
               latitude: parseFloat(latitude),
               longitude: parseFloat(longitude),
-              last_location_update: new Date(),
+              last_location_update: now,
             }
           }
-        ).catch(e => console.error("❌ Error updating Mongo location fallback:", e));
+        ).catch(e => console.error("❌ Mongo location update error:", e));
       }
 
-      console.log(`📍 Driver Location Sync (HTTP): ${driver_id} at ${latitude},${longitude}`);
+      // Emit to ALL connected dashboard clients — not just admin_room — for maximum compatibility.
+      io.emit("driver_location_updated", {
+        driver_id: String(driver_id),
+        latitude: parseFloat(latitude),
+        longitude: parseFloat(longitude),
+        accuracy: accuracy != null ? parseFloat(accuracy) : null,
+        timestamp: ts,
+        updated_at: ts,
+      });
 
       res.json({ success: true });
     } catch (err) {
-      console.error("❌ /api/internal/driver-location error:", err);
-      res.status(500).json({ error: "Internal server error" });
+      console.error("driverLocation error:", err);
+      res.status(500).json({ error: "Failed" });
     }
   };
 
