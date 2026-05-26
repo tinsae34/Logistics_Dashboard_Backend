@@ -37,10 +37,11 @@ const PORT = process.env.PORT || 5001;
   // 4. Register Socket.IO handlers
   registerSocketHandlers(io);
 
-  // 5. Start background workers
-  startLocationSyncWorker(collections.driversCol, io);
-  startPresenceKeyspaceListener(collections.driversCol, io);
-  startHeartbeatScheduler(io);
+  // 5. NO WORKERS - Python backend handles driver status
+  console.log("⚠️ Node.js workers DISABLED - Python backend handles driver presence");
+  // startLocationSyncWorker(collections.driversCol, io);
+  // startPresenceKeyspaceListener(collections.driversCol, io);
+  // startHeartbeatScheduler(io);
 
   // 6. Start server
   server.listen(PORT, () =>
