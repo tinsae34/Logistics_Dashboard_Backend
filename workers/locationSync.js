@@ -53,6 +53,8 @@ function startLocationSyncWorker(driversCol, io) {
                 latitude: loc.latitude,
                 longitude: loc.longitude,
                 last_location_update: new Date(loc.updated_at || new Date()),
+                last_heartbeat: new Date(loc.updated_at || new Date()),
+                last_seen: new Date(loc.updated_at || new Date()),
                 is_online: true,
               },
             },
