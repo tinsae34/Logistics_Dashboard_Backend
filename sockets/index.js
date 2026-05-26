@@ -3,14 +3,11 @@ const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/firebaseService");
+const { getPresenceManager } = require("../workers");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 /**
  * Register all Socket.IO event handlers.
- * 
- * NOTE: Driver presence (online/offline) is now handled by Python backend.
- * This file only handles order-related socket events.
- * 
  * @param {import("socket.io").Server} io
  */
 function registerSocketHandlers(io) {
@@ -199,25 +196,48 @@ function registerSocketHandlers(io) {
       }
     });
 
-    // 6. Presence System Handlers - DEPRECATED
-    // Driver presence is now handled by Python backend
-    // These events are kept for backward compatibility but do nothing
+    // 6. Presence System Handlers - Use PresenceManager
     socket.on("driver_online", async ({ driverId }) => {
-      console.log(`⚠️ driver_online event received for ${driverId} but presence is handled by Python backend`);
-      // Python backend handles this now
+      try {
+        if (!driverId) return;
+
+        const presenceManager = getPresenceManager();
+        if (presenceManager) {
+          await presenceManager.setDriverOnline(driverId);
+        }
+      } catch (err) {
+        console.error("driver_online error:", err);
+      }
     });
 
     socket.on("driver_heartbeat", async ({ driverId }) => {
-      // Python backend handles this now
-      // No action needed here
+      try {
+        if (!driverId) return;
+
+        const presenceManager = getPresenceManager();
+        if (presenceManager) {
+          await presenceManager.refreshHeartbeat(driverId);
+        }
+      } catch (err) {
+        console.error("driver_heartbeat error:", err);
+      }
     });
 
-    // 7. Handle Disconnect - DEPRECATED
-    // Python backend handles driver offline transitions
+    // 7. Handle Disconnect - Use PresenceManager
     socket.on("disconnect", async () => {
       console.log("🔌 Client disconnected:", socket.id);
-      // Python backend will detect missing heartbeats and mark driver offline
-      // No action needed here
+      try {
+        // Find driver by socket_id
+        const driver = await collections.driversCol.findOne({ socket_id: socket.id });
+        if (driver) {
+          const presenceManager = getPresenceManager();
+          if (presenceManager) {
+            await presenceManager.setDriverOffline(driver._id.toString());
+          }
+        }
+      } catch (err) {
+        console.error("Disconnect presence error:", err);
+      }
     });
   });
 }
