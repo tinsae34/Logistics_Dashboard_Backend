@@ -1,5 +1,5 @@
 const { collections } = require("../config/db");
-const { emitStatusUpdate } = require("../utils/helpers");
+const { emitDriverStatusUpdate } = require("../utils/helpers");
 
 function startHeartbeatScheduler(io) {
   // Run every 30 seconds
@@ -25,8 +25,8 @@ function startHeartbeatScheduler(io) {
             { $set: { is_online: false, last_seen: now, socket_id: null } }
           );
           
-          // Broadcast status change
-          emitStatusUpdate(io, { 
+          // Broadcast status change to dashboard
+          emitDriverStatusUpdate(io, { 
             _id: driver._id.toString(), 
             is_online: false, 
             last_seen: now 

@@ -47,4 +47,33 @@ const emitStatusUpdate = (io, order) => {
   });
 };
 
-module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate };
+/**
+ * Emit driver_status_updated for live driver presence changes.
+ * Handles all timestamp formats (BSON Date, ISO string, Unix epoch seconds/ms).
+ * @param {import("socket.io").Server} io
+ * @param {object} driver - must have _id, is_online, optionally last_seen
+ */
+const emitDriverStatusUpdate = (io, driver) => {
+  const driverId = driver._id ? driver._id.toString() : driver.driver_id;
+  let lastSeen = driver.last_seen;
+
+  // Normalize last_seen to ISO string for the frontend
+  if (lastSeen instanceof Date) {
+    lastSeen = lastSeen.toISOString();
+  } else if (typeof lastSeen === 'number') {
+    // Handle Python time.time() float (seconds) vs JS epoch (milliseconds)
+    // Python timestamps are ~1.7 billion (10 digits), JS are ~1.7 trillion (13 digits)
+    const asMs = lastSeen < 1e11 ? lastSeen * 1000 : lastSeen;
+    lastSeen = new Date(asMs).toISOString();
+  } else if (!lastSeen) {
+    lastSeen = new Date().toISOString();
+  }
+
+  io.emit("driver_status_updated", {
+    driver_id: driverId,
+    is_online: driver.is_online,
+    last_seen: lastSeen,
+  });
+};
+
+module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate };

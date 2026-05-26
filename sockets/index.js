@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate } = require("../utils/helpers");
 const { sendPushNotification } = require("../services/firebaseService");
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
@@ -127,9 +127,9 @@ function registerSocketHandlers(io) {
               await axios.post(
                 `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
                 { driver_id, delivery_id: updatedOrder._id },
-                {
+                { 
                   headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
-                  timeout: 3000
+                  timeout: 3000 
                 }
               );
               console.log(`🚀 Python notified for Driver: ${driver_id}`);
@@ -201,25 +201,21 @@ function registerSocketHandlers(io) {
       try {
         const _id = safeObjectId(driverId);
         if (!_id) return;
-
+        
         const now = new Date();
         await collections.driversCol.updateOne(
           { _id },
-          {
-            $set: {
-              is_online: true,
-              socket_id: socket.id,
-              last_seen: now,
-              last_heartbeat: now
-            }
+          { 
+            $set: { 
+              is_online: true, 
+              socket_id: socket.id, 
+              last_seen: now, 
+              last_heartbeat: now 
+            } 
           }
         );
-
-        io.emit("driver_status_updated", {
-          driver_id: String(driverId),
-          is_online: true,
-          last_seen: now.toISOString()
-        });
+        
+        emitDriverStatusUpdate(io, { _id: driverId, is_online: true, last_seen: now });
       } catch (err) {
         console.error("driver_online error:", err);
       }
@@ -229,7 +225,7 @@ function registerSocketHandlers(io) {
       try {
         const _id = safeObjectId(driverId);
         if (!_id) return;
-
+        
         const now = new Date();
         await collections.driversCol.updateOne(
           { _id },
@@ -250,23 +246,15 @@ function registerSocketHandlers(io) {
           const now = new Date();
           await collections.driversCol.updateOne(
             { _id: driver._id },
-            {
-              $set: {
-                is_online: false,
-                socket_id: null,
-                last_seen: now
-              }
+            { 
+              $set: { 
+                is_online: false, 
+                socket_id: null, 
+                last_seen: now 
+              } 
             }
           );
-          io.emit("driver_status_updated", {
-            driver_id: driver._id.toString(),
-            is_online: false,
-            last_seen: now.toISOString()
-          });
-          io.emit("driver_availability_updated", {
-            driver_id: driver._id.toString(),
-            is_available: false
-          });
+          emitDriverStatusUpdate(io, { _id: driver._id.toString(), is_online: false, last_seen: now });
         }
       } catch (err) {
         console.error("Disconnect presence error:", err);
