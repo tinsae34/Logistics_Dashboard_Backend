@@ -1,16 +1,16 @@
 /**
  * UNIFIED WORKER MANAGER
  * 
- * Initializes and coordinates all background workers:
- * - PresenceManager: Single source of truth for driver online/offline
+ * Initializes and coordinates background workers:
  * - LocationManager: Single source of truth for driver locations
+ * 
+ * NOTE: PresenceManager has been moved to Python backend for better architecture.
+ * Python backend now owns driver online/offline status.
  */
 
-const { PresenceManager } = require("./presenceManager");
 const { LocationManager } = require("./locationManager");
 const { getPubClient } = require("../config/redis");
 
-let presenceManager;
 let locationManager;
 
 async function initializeWorkers(driversCol, io) {
@@ -20,27 +20,27 @@ async function initializeWorkers(driversCol, io) {
         console.warn("⚠️ Redis not available, workers will run in degraded mode");
     }
 
-    // Initialize Presence Manager
-    presenceManager = new PresenceManager(driversCol, io);
-    await presenceManager.init();
-
-    // Initialize Location Manager
+    // Initialize Location Manager only
+    // PresenceManager is now in Python backend
     locationManager = new LocationManager(driversCol, io, redis);
     await locationManager.init();
 
-    console.log("✅ All workers initialized");
-}
-
-function getPresenceManager() {
-    return presenceManager;
+    console.log("✅ Node.js workers initialized (LocationManager only)");
+    console.log("ℹ️ PresenceManager is handled by Python backend");
 }
 
 function getLocationManager() {
     return locationManager;
 }
 
+// Deprecated: PresenceManager moved to Python
+function getPresenceManager() {
+    console.warn("⚠️ getPresenceManager() called but PresenceManager is now in Python backend");
+    return null;
+}
+
 module.exports = {
     initializeWorkers,
-    getPresenceManager,
-    getLocationManager
+    getLocationManager,
+    getPresenceManager  // Kept for backward compatibility, returns null
 };
