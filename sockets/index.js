@@ -127,9 +127,9 @@ function registerSocketHandlers(io) {
               await axios.post(
                 `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
                 { driver_id, delivery_id: updatedOrder._id },
-                { 
+                {
                   headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
-                  timeout: 3000 
+                  timeout: 3000
                 }
               );
               console.log(`🚀 Python notified for Driver: ${driver_id}`);
@@ -201,20 +201,20 @@ function registerSocketHandlers(io) {
       try {
         const _id = safeObjectId(driverId);
         if (!_id) return;
-        
+
         const now = new Date();
         await collections.driversCol.updateOne(
           { _id },
-          { 
-            $set: { 
-              is_online: true, 
-              socket_id: socket.id, 
-              last_seen: now, 
-              last_heartbeat: now 
-            } 
+          {
+            $set: {
+              is_online: true,
+              socket_id: socket.id,
+              last_seen: now,
+              last_heartbeat: now
+            }
           }
         );
-        
+
         emitDriverStatusUpdate(io, { _id: driverId, is_online: true, last_seen: now });
       } catch (err) {
         console.error("driver_online error:", err);
@@ -225,7 +225,7 @@ function registerSocketHandlers(io) {
       try {
         const _id = safeObjectId(driverId);
         if (!_id) return;
-        
+
         const now = new Date();
         await collections.driversCol.updateOne(
           { _id },
@@ -246,12 +246,12 @@ function registerSocketHandlers(io) {
           const now = new Date();
           await collections.driversCol.updateOne(
             { _id: driver._id },
-            { 
-              $set: { 
-                is_online: false, 
-                socket_id: null, 
-                last_seen: now 
-              } 
+            {
+              $set: {
+                is_online: false,
+                socket_id: null,
+                last_seen: now
+              }
             }
           );
           emitDriverStatusUpdate(io, { _id: driver._id.toString(), is_online: false, last_seen: now });

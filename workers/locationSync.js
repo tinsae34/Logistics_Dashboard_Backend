@@ -60,8 +60,7 @@ function startLocationSyncWorker(driversCol, io) {
 
       // 1. Handle Active Drivers (Bulk Update Locations)
       if (bulk.length > 0) {
-        const result = await driversCol.bulkWrite(bulk, { ordered: false });
-        console.log(`📍 Synced ${result.modifiedCount}/${bulk.length} active drivers`);
+        await driversCol.bulkWrite(bulk, { ordered: false });
       }
 
       // 2. Handle Expired Driver Location Entries
@@ -76,7 +75,7 @@ function startLocationSyncWorker(driversCol, io) {
     } catch (err) {
       console.error("❌ locationSyncWorker error:", err);
     }
-  }, 5000);
+  }, 15000); // Bulk DB write every 15s — matches the 5s-per-driver throttle window
 
   console.log("✅ Location sync worker started (with Auto-Offline)");
 }

@@ -104,8 +104,10 @@ module.exports = (io) => {
     }
   };
 
-  // Real-time location relay: called by Python Flask on every GPS update from the driver app.
-  // Receives coordinates, persists to MongoDB, and immediately broadcasts to the dashboard via Socket.IO.
+  // Real-time location relay: called by Python Flask once per throttle window (max every 5s per driver).
+  // Broadcasts coordinates to the dashboard via Socket.IO immediately.
+  // MongoDB lat/lng persistence is handled in bulk every 15s by the locationSync worker —
+  // no DB write here keeps this endpoint at near-zero latency.
   const driverLocation = async (req, res) => {
     try {
       const { driver_id, latitude, longitude, accuracy, timestamp } = req.body;
@@ -114,24 +116,8 @@ module.exports = (io) => {
       }
 
       const ts = timestamp || new Date().toISOString();
-      const now = new Date();
 
-      // Persist to MongoDB so the map shows current coords on page refresh
-      const _id = safeObjectId(driver_id);
-      if (_id) {
-        collections.driversCol.updateOne(
-          { _id },
-          {
-            $set: {
-              latitude: parseFloat(latitude),
-              longitude: parseFloat(longitude),
-              last_location_update: now,
-            }
-          }
-        ).catch(e => console.error("❌ Mongo location update error:", e));
-      }
-
-      // Emit to ALL connected dashboard clients — not just admin_room — for maximum compatibility.
+      // Broadcast to all dashboard clients for live map updates
       io.emit("driver_location_updated", {
         driver_id: String(driver_id),
         latitude: parseFloat(latitude),
