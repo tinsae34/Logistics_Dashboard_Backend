@@ -127,6 +127,12 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
+      // Filter out poor GPS accuracy updates to prevent marker jumping (e.g. cell tower triangulation)
+      if (accuracy != null && parseFloat(accuracy) > 100.0) {
+        console.log(`📡 [driverLocation] Discarded low-accuracy coordinate fix for driver ${driver_id} (${accuracy}m)`);
+        return res.json({ success: true, filtered: true, message: "Filtered due to poor accuracy" });
+      }
+
       const ts = timestamp || new Date().toISOString();
 
       // ── Update MongoDB with Coordinates & GeoJSON Point ──
