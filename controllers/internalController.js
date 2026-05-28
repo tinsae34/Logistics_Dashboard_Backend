@@ -180,6 +180,31 @@ module.exports = (io) => {
     }
   };
 
+  // Broadcast delivery to SPECIFIC nearby drivers (proxy to Python)
+  const broadcastNearbyDrivers = async (req, res) => {
+    try {
+      const { delivery_id, driver_ids } = req.body;
+      if (!delivery_id || !Array.isArray(driver_ids)) {
+        return res.status(400).json({ success: false, message: "Missing required fields" });
+      }
+
+      console.log(`📢 Broadcasting delivery ${delivery_id} to nearby drivers:`, driver_ids);
+
+      const response = await axios.post(
+        `${PYTHON_BACKEND_URL}/api/internal/notify_nearby_drivers`,
+        { delivery_id, driver_ids },
+        { headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" } }
+      );
+
+      const count = response.data?.notified_count ?? 0;
+      console.log(`✅ Nearby broadcast sent to ${count} drivers for delivery ${delivery_id}`);
+      return res.json({ success: true, notified_count: count });
+    } catch (error) {
+      console.error("❌ Broadcast to nearby drivers failed:", error.message);
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  };
+
   // Notify driver app proxy to Python
   const notifyDriverApp = async (req, res) => {
     try {
@@ -273,6 +298,6 @@ module.exports = (io) => {
   return {
     statusSync, driverStatusSync, driverLocation,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
-    broadcastToAllDrivers,
+    broadcastToAllDrivers, broadcastNearbyDrivers,
   };
 };
