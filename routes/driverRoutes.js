@@ -7,6 +7,7 @@ module.exports = (io) => {
   const { authLimiter } = require("../middleware/rateLimitMiddleware");
 
   router.get("/api/drivers", authenticate, ctrl.getDrivers);
+  router.get("/api/drivers/nearby", authenticate, ctrl.getNearbyDrivers);
   router.post("/api/drivers/add", authenticate, authLimiter, ctrl.addDriver);
 
   // Protected Admin routes

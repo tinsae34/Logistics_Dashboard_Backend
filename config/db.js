@@ -35,7 +35,9 @@ async function initDb() {
   await collections.ordersCol.createIndex({ status: 1 });
   await collections.ordersCol.createIndex({ assigned_driver_id: 1 });
   await collections.ordersCol.createIndex({ createdAt: -1 });
+  await collections.ordersCol.createIndex({ pickupLocation: "2dsphere" });
   await collections.driversCol.createIndex({ is_online: 1 });
+  await collections.driversCol.createIndex({ location: "2dsphere" });
 
   console.log(" ✅ MongoDB connected (orders & drivers) — indexes ensured");
 }

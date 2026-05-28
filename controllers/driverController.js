@@ -156,8 +156,154 @@ module.exports = (io) => {
     }
   };
 
+  const getNearbyDrivers = async (req, res) => {
+    try {
+      const { lat, lng, radius, method } = req.query;
+
+      if (!lat || !lng) {
+        return res.status(400).json({ error: "Missing query parameters lat or lng" });
+      }
+
+      const latitude = parseFloat(lat);
+      const longitude = parseFloat(lng);
+      const searchRadiusKm = parseFloat(radius) || 5;
+
+      if (isNaN(latitude) || isNaN(longitude)) {
+        return res.status(400).json({ error: "lat and lng must be numeric" });
+      }
+
+      const activeMethod = (method || "mongo").toLowerCase();
+
+      if (activeMethod === "mongo") {
+        // ── MongoDB Geospatial $near search ──
+        const maxDistanceMeters = searchRadiusKm * 1000;
+        const drivers = await collections.driversCol.find({
+          is_online: true,
+          location: {
+            $near: {
+              $geometry: {
+                type: "Point",
+                coordinates: [longitude, latitude]
+              },
+              $maxDistance: maxDistanceMeters
+            }
+          }
+        }, {
+          projection: {
+            name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
+            driver_type: 1, latitude: 1, longitude: 1, location: 1, last_seen: 1
+          }
+        }).toArray();
+
+        // Calculate distance manually for clean response output
+        const formatDistance = (d) => {
+          if (d.location && d.location.coordinates) {
+            const [dLng, dLat] = d.location.coordinates;
+            const R = 6371;
+            const dLatRad = (dLat - latitude) * Math.PI / 180;
+            const dLonRad = (dLng - longitude) * Math.PI / 180;
+            const a =
+              Math.sin(dLatRad / 2) * Math.sin(dLatRad / 2) +
+              Math.cos(latitude * Math.PI / 180) * Math.cos(dLat * Math.PI / 180) *
+              Math.sin(dLonRad / 2) * Math.sin(dLonRad / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R * c;
+          }
+          return null;
+        };
+
+        const results = drivers.map(d => ({
+          ...d,
+          _id: d._id.toString(),
+          distance_km: formatDistance(d)
+        }));
+
+        return res.json({ success: true, method: "mongo", search_radius_km: searchRadiusKm, drivers: results });
+      } else if (activeMethod === "redis") {
+        // ── Redis Geospatial search ──
+        const redis = require("../config/redis").getPubClient();
+        if (!redis) {
+          return res.status(503).json({ error: "Redis is currently unavailable" });
+        }
+
+        let redisResults = [];
+        try {
+          redisResults = await redis.geoSearch(
+            "driver_locations_geo",
+            { longitude, latitude },
+            { radius: searchRadiusKm, unit: "km" }
+          );
+        } catch (err) {
+          try {
+            redisResults = await redis.geoRadius(
+              "driver_locations_geo",
+              { longitude, latitude },
+              searchRadiusKm,
+              "km"
+            );
+          } catch (err2) {
+            return res.status(500).json({ error: "Redis geospatial query failed", message: err2.message });
+          }
+        }
+
+        // Extract member IDs
+        const driverIds = (redisResults || []).map(res => {
+          return typeof res === "string" ? res : res.member;
+        });
+
+        if (driverIds.length === 0) {
+          return res.json({ success: true, method: "redis", search_radius_km: searchRadiusKm, drivers: [] });
+        }
+
+        const objectIds = driverIds.map(id => safeObjectId(id)).filter(Boolean);
+        const drivers = await collections.driversCol.find({
+          _id: { $in: objectIds }
+        }, {
+          projection: {
+            name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
+            driver_type: 1, latitude: 1, longitude: 1, location: 1, last_seen: 1
+          }
+        }).toArray();
+
+        // Order drivers according to Redis geo results list
+        const driverMap = new Map(drivers.map(d => [d._id.toString(), d]));
+        const sortedDrivers = driverIds.map(id => {
+          const d = driverMap.get(id);
+          if (!d) return null;
+          
+          let dist = null;
+          if (d.location && d.location.coordinates) {
+            const [dLng, dLat] = d.location.coordinates;
+            const R = 6371;
+            const dLatRad = (dLat - latitude) * Math.PI / 180;
+            const dLonRad = (dLng - longitude) * Math.PI / 180;
+            const a =
+              Math.sin(dLatRad / 2) * Math.sin(dLatRad / 2) +
+              Math.cos(latitude * Math.PI / 180) * Math.cos(dLat * Math.PI / 180) *
+              Math.sin(dLonRad / 2) * Math.sin(dLonRad / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            dist = R * c;
+          }
+
+          return {
+            ...d,
+            _id: d._id.toString(),
+            distance_km: dist
+          };
+        }).filter(Boolean);
+
+        return res.json({ success: true, method: "redis", search_radius_km: searchRadiusKm, drivers: sortedDrivers });
+      } else {
+        return res.status(400).json({ error: "Invalid search method. Supported methods: mongo, redis" });
+      }
+    } catch (err) {
+      console.error("getNearbyDrivers error:", err);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  };
+
   return {
     getDrivers, addDriver, editDriver, deleteDriver,
-    walletUpdate, walletBalance, registerToken,
+    walletUpdate, walletBalance, registerToken, getNearbyDrivers,
   };
 };

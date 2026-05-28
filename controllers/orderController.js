@@ -16,6 +16,26 @@ module.exports = (io) => {
 
       const { timestamp, createdAt } = getAddisTime();
 
+      // Parse pickup location for geospatial indexing (GeoJSON Point format: [longitude, latitude])
+      let pickupLocation = null;
+      let pickupLng = null;
+      let pickupLat = null;
+      if (pickup && typeof pickup === "string") {
+        const parts = pickup.split(",");
+        if (parts.length === 2) {
+          const lat = parseFloat(parts[0].trim());
+          const lng = parseFloat(parts[1].trim());
+          if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+            pickupLng = lng;
+            pickupLat = lat;
+            pickupLocation = {
+              type: "Point",
+              coordinates: [lng, lat]
+            };
+          }
+        }
+      }
+
       const newOrder = {
         username,
         user_name: username,
@@ -25,13 +45,75 @@ module.exports = (io) => {
         item_description, payment_from_sender_or_receiver, delivery_type,
         price: price !== undefined && price !== null ? Number(price) : null,
         timestamp, createdAt, status: "pending",
+        pickupLocation
       };
 
       const result = await collections.ordersCol.insertOne(newOrder);
       newOrder._id = result.insertedId;
 
-      io.emit("order_created", { ...newOrder, _id: newOrder._id.toString() });
-      res.json({ success: true, order: newOrder });
+      // ── Nearby Driver Search (MongoDB $near query, 5 km radius) ──
+      let nearbyDriversMongo = [];
+      if (pickupLocation) {
+        try {
+          nearbyDriversMongo = await collections.driversCol.find({
+            is_online: true,
+            location: {
+              $near: {
+                $geometry: pickupLocation,
+                $maxDistance: 5000 // 5 km search radius in meters
+              }
+            }
+          }).toArray();
+          console.log(`🔍 [Mongo Geospatial] Found ${nearbyDriversMongo.length} nearby online drivers within 5km.`);
+        } catch (mongoGeoErr) {
+          console.error("❌ MongoDB Geospatial search failed:", mongoGeoErr.message);
+        }
+      }
+
+      // ── Nearby Driver Search (Redis GEOSEARCH / GEORADIUS optimization) ──
+      let nearbyDriversRedis = [];
+      const redis = require("../config/redis").getPubClient();
+      if (pickupLocation && redis) {
+        try {
+          const redisResults = await redis.geoSearch(
+            "driver_locations_geo",
+            { longitude: pickupLng, latitude: pickupLat },
+            { radius: 5, unit: "km" }
+          );
+          nearbyDriversRedis = redisResults || [];
+          console.log(`🚀 [Redis GEOSEARCH] Found ${nearbyDriversRedis.length} drivers nearby:`, nearbyDriversRedis);
+        } catch (redisGeoErr) {
+          // Fallback to geoRadius if geoSearch fails or is unsupported
+          try {
+            const redisResults = await redis.geoRadius(
+              "driver_locations_geo",
+              { longitude: pickupLng, latitude: pickupLat },
+              5,
+              "km"
+            );
+            nearbyDriversRedis = redisResults || [];
+            console.log(`🚀 [Redis GEORADIUS Fallback] Found ${nearbyDriversRedis.length} drivers nearby:`, nearbyDriversRedis);
+          } catch (redisFallbackErr) {
+            console.error("❌ Redis GEORADIUS fallback failed:", redisFallbackErr.message);
+          }
+        }
+      }
+
+      const orderPayload = { ...newOrder, _id: newOrder._id.toString() };
+      io.emit("order_created", orderPayload);
+
+      res.json({
+        success: true,
+        order: orderPayload,
+        nearby_drivers_mongo: nearbyDriversMongo.map(d => ({
+          _id: d._id.toString(),
+          name: d.name,
+          phone: d.phone,
+          is_online: d.is_online,
+          driver_type: d.driver_type
+        })),
+        nearby_drivers_redis: nearbyDriversRedis
+      });
     } catch (err) {
       console.error("create_delivery failed:", err);
       res.status(500).json({ error: "Server error" });
@@ -48,6 +130,25 @@ module.exports = (io) => {
       if (updates.quantity) updates.quantity = Number(updates.quantity);
       if (updates.price !== undefined && updates.price !== "" && updates.price !== null) {
         updates.price = Number(updates.price);
+      }
+
+      // Sync pickupLocation if pickup is provided and modified
+      if (updates.pickup !== undefined) {
+        let pickupLocation = null;
+        if (updates.pickup && typeof updates.pickup === "string") {
+          const parts = updates.pickup.split(",");
+          if (parts.length === 2) {
+            const lat = parseFloat(parts[0].trim());
+            const lng = parseFloat(parts[1].trim());
+            if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+              pickupLocation = {
+                type: "Point",
+                coordinates: [lng, lat]
+              };
+            }
+          }
+        }
+        updates.pickupLocation = pickupLocation;
       }
 
       const result = await collections.ordersCol.findOneAndUpdate(
