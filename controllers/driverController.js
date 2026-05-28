@@ -270,7 +270,7 @@ module.exports = (io) => {
         const sortedDrivers = driverIds.map(id => {
           const d = driverMap.get(id);
           if (!d) return null;
-          
+
           let dist = null;
           if (d.location && d.location.coordinates) {
             const [dLng, dLat] = d.location.coordinates;
