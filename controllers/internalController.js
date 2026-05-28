@@ -188,6 +188,15 @@ module.exports = (io) => {
         return res.status(400).json({ success: false, message: "Missing required fields" });
       }
 
+      const _id = safeObjectId(delivery_id);
+      if (_id) {
+        await collections.ordersCol.updateOne(
+          { _id },
+          { $set: { broadcast_at: new Date() } }
+        );
+        console.log(`💾 Saved broadcast_at timestamp for order ${delivery_id}`);
+      }
+
       console.log(`📢 Broadcasting delivery ${delivery_id} to nearby drivers:`, driver_ids);
 
       const response = await axios.post(
