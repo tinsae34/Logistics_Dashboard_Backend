@@ -301,7 +301,19 @@ function registerSocketHandlers(io) {
     });
 
     socket.on("disconnect", async () => {
-      console.log(`🔌 Disconnected clean socket instance mapping: ${socket.id}`);
+      const userRole = socket.user?.role?.toLowerCase();
+      const userEmail = socket.user?.email || "Unknown";
+
+      // Identify connection type
+      const isDashboard = ["admin", "support", "dispatcher", "call-center"].includes(userRole);
+
+      if (isDashboard) {
+        console.log(`🖥️ Dashboard disconnected: ${userEmail} (${socket.id})`);
+        // Dashboard connections don't need driver status updates
+        return;
+      }
+
+      console.log(`🔌 Socket disconnected: ${socket.id}`);
 
       try {
         // Find driver by socket_id
@@ -335,14 +347,15 @@ function registerSocketHandlers(io) {
 
           console.log(`🔴 Driver ${driverId} marked offline on disconnect`);
         } else if (driver) {
-          // Driver exists but not online - just nullify socket_id (preserve existing behavior)
+          // Driver exists but not online - just nullify socket_id
           await collections.driversCol.updateOne(
             { socket_id: socket.id },
             { $set: { socket_id: null } }
           );
+          console.log(`🔄 Driver ${driver._id} socket cleared (was already offline)`);
         } else {
-          // No driver found with this socket_id - just log it
-          console.log(`⚠️ No driver found for disconnected socket ${socket.id}`);
+          // No driver found - this is expected for non-driver connections
+          console.log(`ℹ️ Non-driver socket disconnected: ${socket.id}`);
         }
       } catch (err) {
         console.error("❌ Disconnect handler error:", err);
