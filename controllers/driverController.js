@@ -9,14 +9,45 @@ module.exports = (io) => {
         projection: {
           name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
           driver_type: 1, last_token_update: 1, is_working_today: 1,
-          latitude: 1, longitude: 1, last_location_update: 1, last_seen: 1
+          latitude: 1, longitude: 1, last_location_update: 1, last_seen: 1,
+          last_heartbeat: 1, speed: 1, heading: 1
         }
       }).toArray();
+
+      // Enrich with Redis real-time state
+      const redis = require("../config/redis").getPubClient();
+      if (redis && drivers.length > 0) {
+        try {
+          const presenceKeys = drivers.map(d => `driver_presence:${d._id}`);
+          const heartbeatKeys = drivers.map(d => `driver_heartbeat:${d._id}`);
+
+          const [presences, heartbeats] = await Promise.all([
+            redis.mGet(presenceKeys),
+            redis.mGet(heartbeatKeys)
+          ]);
+
+          drivers.forEach((d, index) => {
+            if (presences[index]) {
+              d.is_online = true;
+            } else {
+              d.is_online = false;
+            }
+            if (heartbeats[index]) {
+              d.last_heartbeat = new Date(heartbeats[index]);
+            }
+          });
+        } catch (redisErr) {
+          console.error("❌ Redis enrichment failed in getDrivers:", redisErr.message);
+        }
+      }
+
       res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
     } catch (err) {
       res.status(500).json({ error: "Failed to fetch drivers" });
     }
   };
+
+  const getDriversWithStatus = getDrivers;
 
   const addDriver = async (req, res) => {
     try {
@@ -228,18 +259,26 @@ module.exports = (io) => {
 
         let redisResults = [];
         try {
-          redisResults = await redis.geoSearch(
+          redisResults = await redis.geosearch(
             "driver_locations_geo",
-            { longitude, latitude },
-            { radius: searchRadiusKm, unit: "km" }
+            "FROMLONLAT", parseFloat(longitude), parseFloat(latitude),
+            "BYRADIUS", parseFloat(searchRadiusKm), "km",
+            "ASC",
+            "COUNT", 50,
+            "WITHDIST"
           );
         } catch (err) {
           try {
-            redisResults = await redis.geoRadius(
+            redisResults = await redis.georadius(
               "driver_locations_geo",
-              { longitude, latitude },
-              searchRadiusKm,
-              "km"
+              parseFloat(longitude),
+              parseFloat(latitude),
+              parseFloat(searchRadiusKm),
+              "km",
+              "WITHDIST",
+              "ASC",
+              "COUNT",
+              50
             );
           } catch (err2) {
             return res.status(500).json({ error: "Redis geospatial query failed", message: err2.message });
@@ -248,8 +287,11 @@ module.exports = (io) => {
 
         // Extract member IDs
         const driverIds = (redisResults || []).map(res => {
-          return typeof res === "string" ? res : res.member;
-        });
+          if (!res) return null;
+          if (typeof res === "string") return res;
+          if (Array.isArray(res)) return res[0];
+          return res.member || res.name || null;
+        }).filter(Boolean);
 
         if (driverIds.length === 0) {
           return res.json({ success: true, method: "redis", search_radius_km: searchRadiusKm, drivers: [] });
@@ -261,7 +303,8 @@ module.exports = (io) => {
         }, {
           projection: {
             name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
-            driver_type: 1, latitude: 1, longitude: 1, location: 1, last_seen: 1
+            driver_type: 1, latitude: 1, longitude: 1, location: 1, last_seen: 1,
+            last_location_update: 1, last_heartbeat: 1, speed: 1, heading: 1
           }
         }).toArray();
 
@@ -303,7 +346,7 @@ module.exports = (io) => {
   };
 
   return {
-    getDrivers, addDriver, editDriver, deleteDriver,
+    getDrivers, getDriversWithStatus, addDriver, editDriver, deleteDriver,
     walletUpdate, walletBalance, registerToken, getNearbyDrivers,
   };
 };

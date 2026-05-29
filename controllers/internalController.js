@@ -118,7 +118,7 @@ module.exports = (io) => {
   // Real-time location relay called by Python Flask
   const driverLocation = async (req, res) => {
     try {
-      const { driver_id, latitude, longitude, accuracy, timestamp } = req.body;
+      const { driver_id, latitude, longitude, accuracy, timestamp, speed, heading } = req.body;
       if (!driver_id || latitude == null || longitude == null) {
         return res.status(400).json({ error: "Missing required fields" });
       }
@@ -132,19 +132,21 @@ module.exports = (io) => {
       const _id = safeObjectId(driver_id);
 
       if (_id) {
+        const updateDoc = {
+          latitude: parseFloat(latitude),
+          longitude: parseFloat(longitude),
+          location: {
+            type: "Point",
+            coordinates: [parseFloat(longitude), parseFloat(latitude)]
+          },
+          last_location_update: new Date(ts)
+        };
+        if (speed != null) updateDoc.speed = parseFloat(speed);
+        if (heading != null) updateDoc.heading = parseFloat(heading);
+
         await collections.driversCol.updateOne(
           { _id },
-          {
-            $set: {
-              latitude: parseFloat(latitude),
-              longitude: parseFloat(longitude),
-              location: {
-                type: "Point",
-                coordinates: [parseFloat(longitude), parseFloat(latitude)]
-              },
-              last_location_update: new Date(ts)
-            }
-          }
+          { $set: updateDoc }
         ).catch(e => console.error("❌ Error updating Mongo driver location:", e));
       }
 
@@ -161,11 +163,13 @@ module.exports = (io) => {
         }
       }
 
-      io.emit("driver_location_updated", {
+      io.to("admin_room").emit("driver_location_updated", {
         driver_id: String(driver_id),
         latitude: parseFloat(latitude),
         longitude: parseFloat(longitude),
         accuracy: accuracy != null ? parseFloat(accuracy) : null,
+        speed: speed != null ? parseFloat(speed) : null,
+        heading: heading != null ? parseFloat(heading) : null,
         timestamp: ts,
         updated_at: ts,
       });

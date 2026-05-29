@@ -69,10 +69,19 @@ const emitDriverStatusUpdate = (io, driver) => {
     lastSeen = new Date().toISOString();
   }
 
-  io.emit("driver_status_updated", {
+  let lastHeartbeat = driver.last_heartbeat;
+  if (lastHeartbeat instanceof Date) {
+    lastHeartbeat = lastHeartbeat.toISOString();
+  } else if (typeof lastHeartbeat === 'number') {
+    const asMs = lastHeartbeat < 1e11 ? lastHeartbeat * 1000 : lastHeartbeat;
+    lastHeartbeat = new Date(asMs).toISOString();
+  }
+
+  io.to("admin_room").emit("driver_status_updated", {
     driver_id: driverId,
     is_online: driver.is_online,
     last_seen: lastSeen,
+    last_heartbeat: lastHeartbeat || lastSeen,
   });
 };
 

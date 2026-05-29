@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const axios = require("axios");
 const { collections } = require("../config/db");
+const { getPubClient } = require("../config/redis");
 const {
   safeObjectId,
   broadcastUpdate,
@@ -182,20 +183,101 @@ function registerSocketHandlers(io) {
     // =========================================================
     // DRIVER SIGNALLING & LIFECYCLE ROUTERS
     // =========================================================
-    socket.on("driver_online", ({ driverId }) => {
+    socket.on("driver_online", async ({ driverId }) => {
       if (!driverId) return;
       socket.join(String(driverId));
+
+      const _id = safeObjectId(driverId);
+      const now = new Date();
+      if (_id) {
+        await collections.driversCol.updateOne(
+          { _id },
+          {
+            $set: {
+              is_online: true,
+              socket_id: socket.id,
+              last_seen: now,
+              last_heartbeat: now
+            }
+          }
+        ).catch(e => console.error("❌ Error setting driver online in Mongo:", e));
+      }
+
+      const redis = getPubClient();
+      if (redis) {
+        try {
+          await redis.set(`driver_presence:${driverId}`, "1", { EX: 45 });
+          await redis.set(`driver_heartbeat:${driverId}`, now.toISOString(), { EX: 86400 });
+        } catch (err) {
+          console.error("❌ Error writing presence to Redis:", err.message);
+        }
+      }
+
       emitDriverStatusUpdate(io, {
         driver_id: String(driverId),
-        is_online: true
+        is_online: true,
+        last_seen: now,
+        last_heartbeat: now
       });
     });
 
-    socket.on("driver_heartbeat", ({ driverId }) => {
+    socket.on("driver_offline", async ({ driverId }) => {
       if (!driverId) return;
+
+      const _id = safeObjectId(driverId);
+      const now = new Date();
+      if (_id) {
+        await collections.driversCol.updateOne(
+          { _id },
+          {
+            $set: {
+              is_online: false,
+              socket_id: null,
+              last_seen: now
+            }
+          }
+        ).catch(e => console.error("❌ Error setting driver offline in Mongo:", e));
+      }
+
+      const redis = getPubClient();
+      if (redis) {
+        try {
+          await redis.del(`driver_presence:${driverId}`);
+          await redis.del(`driver_heartbeat:${driverId}`);
+        } catch (err) {
+          console.error("❌ Error deleting presence from Redis:", err.message);
+        }
+      }
+
       emitDriverStatusUpdate(io, {
         driver_id: String(driverId),
-        last_seen: new Date()
+        is_online: false,
+        last_seen: now
+      });
+    });
+
+    socket.on("driver_heartbeat", async ({ driverId }) => {
+      if (!driverId) return;
+
+      const now = new Date();
+
+      const redis = getPubClient();
+      if (redis) {
+        try {
+          // Set driver_presence key with 45s TTL (comfortably covers 20s heartbeats)
+          await redis.set(`driver_presence:${driverId}`, "1", { EX: 45 });
+          // Store actual heartbeat timestamp in Redis (24-hour retention)
+          await redis.set(`driver_heartbeat:${driverId}`, now.toISOString(), { EX: 86400 });
+        } catch (err) {
+          console.error("❌ Error writing heartbeat to Redis:", err.message);
+        }
+      }
+
+      emitDriverStatusUpdate(io, {
+        driver_id: String(driverId),
+        is_online: true,
+        last_seen: now,
+        last_heartbeat: now
       });
     });
 
