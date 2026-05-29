@@ -300,13 +300,58 @@ function registerSocketHandlers(io) {
       });
     });
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
       console.log(`🔌 Disconnected clean socket instance mapping: ${socket.id}`);
-      // Nullify active link without overriding state (Let the Keyspace handler process authoritative drops)
-      collections.driversCol.updateOne(
-        { socket_id: socket.id },
-        { $set: { socket_id: null } }
-      ).catch(() => { });
+
+      try {
+        // Find driver by socket_id
+        const driver = await collections.driversCol.findOne({ socket_id: socket.id });
+
+        if (driver && driver.is_online) {
+          // Driver is currently online - mark them offline and emit event
+          const now = new Date();
+          const driverId = driver._id.toString();
+
+          // Update database
+          await collections.driversCol.updateOne(
+            { _id: driver._id },
+            {
+              $set: {
+                is_online: false,
+                socket_id: null,
+                last_seen: now
+              }
+            }
+          );
+
+          // Emit status update to dashboard
+          io.to("admin_room").emit("driver_status_updated", {
+            driver_id: driverId,
+            driverId: driverId,
+            is_online: false,
+            status: "offline",
+            last_seen: now.toISOString()
+          });
+
+          console.log(`🔴 Driver ${driverId} marked offline on disconnect`);
+        } else if (driver) {
+          // Driver exists but not online - just nullify socket_id (preserve existing behavior)
+          await collections.driversCol.updateOne(
+            { socket_id: socket.id },
+            { $set: { socket_id: null } }
+          );
+        } else {
+          // No driver found with this socket_id - just log it
+          console.log(`⚠️ No driver found for disconnected socket ${socket.id}`);
+        }
+      } catch (err) {
+        console.error("❌ Disconnect handler error:", err);
+        // Fallback: try to nullify socket_id even if error occurred
+        collections.driversCol.updateOne(
+          { socket_id: socket.id },
+          { $set: { socket_id: null } }
+        ).catch(() => { });
+      }
     });
   });
 }
