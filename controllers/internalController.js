@@ -69,47 +69,41 @@ module.exports = (io) => {
       const { driver_id, is_online } = req.body;
       if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
 
-      console.log(`📡 Driver Status Sync: ${driver_id} -> ${is_online ? 'ONLINE' : 'OFFLINE'}`);
-
       const _id = safeObjectId(driver_id);
       const now = new Date();
-      const updateFields = { is_online };
+
+      const updateFields = {
+        is_online: !!is_online,
+        last_seen: now,
+      };
+
+      if (is_online) {
+        updateFields.last_heartbeat = now;
+      } else {
+        updateFields.is_working_today = false;
+      }
 
       if (_id) {
-        if (is_online) {
-          updateFields.last_heartbeat = now;
-          updateFields.last_seen = now;
-        } else {
-          // When going offline, set last_seen to now and clear availability
-          updateFields.last_seen = now;
-          updateFields.is_working_today = false;
-        }
-        await collections.driversCol.updateOne({ _id }, { $set: updateFields });
+        await collections.driversCol.updateOne(
+          { _id },
+          { $set: updateFields }
+        );
       }
 
-      // Clean up from Redis GEO set if offline
-      if (!is_online) {
-        const redis = getPubClient();
-        if (redis) {
-          try {
-            await redis.zRem("driver_locations_geo", String(driver_id));
-            console.log(`🗑️ Removed driver ${driver_id} from Redis GEO set (went OFFLINE)`);
-          } catch (redisErr) {
-            console.error("❌ Redis zRem failed:", redisErr.message);
-          }
-        }
-      }
-
-      io.emit("driver_status_updated", {
+      // IMPORTANT: DO NOT emit repeatedly online/offline spam
+      io.to("admin_room").emit("driver_status_updated", {
         driver_id,
-        is_online,
-        last_seen: updateFields.last_seen || now
+        is_online: !!is_online,
+        last_seen: now
       });
 
-      // Also emit availability update when going offline
       if (!is_online) {
-        io.emit("driver_availability_updated", { driver_id, is_available: false });
+        io.to("admin_room").emit("driver_availability_updated", {
+          driver_id,
+          is_available: false
+        });
       }
+
       res.json({ success: true });
     } catch (err) {
       console.error("driver-status-sync error:", err);
