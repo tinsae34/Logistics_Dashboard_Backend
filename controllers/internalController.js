@@ -2,8 +2,9 @@ const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
 const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
-const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 const { getPubClient } = require("../config/redis");
+
+const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
 
 module.exports = (io) => {
   // Receive status updates (accepted, picked_up, delivered) from Python Worker
@@ -19,39 +20,33 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Invalid ID" });
       }
 
-      // Remove fields that should not be updated in the $set block (MongoDB immutability)
       delete updates._id;
       delete updates.order_id;
 
-      // Update the database
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id },
         { $set: { ...updates, updatedAt: new Date() } },
         { returnDocument: "after" }
       );
 
-      // Handle both driver versions
       const updatedDoc = (result && result.value) ? result.value : result;
 
       if (updatedDoc) {
         const sanitized = {
           ...updatedDoc,
           _id: updatedDoc._id.toString(),
-          order_id: updatedDoc._id.toString() // Ensure order_id is present for Dashboard mapping
+          order_id: updatedDoc._id.toString()
         };
 
-        // Use standard helpers to ensure matching payload structure
         broadcastUpdate(io, sanitized);
         emitStatusUpdate(io, sanitized);
-
         console.log(`✅ Status Sync Success: ${order_id} -> ${updates.status}`);
       } else {
         console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);
-        // Fallback: Notify dashboard even if DB update failed (could be race condition)
         const fallbackData = {
           ...updates,
           _id: String(_id),
-          order_id: String(_id) // Include both for safety
+          order_id: String(_id)
         };
         io.emit("order_status_updated", fallbackData);
       }
@@ -63,45 +58,54 @@ module.exports = (io) => {
     }
   };
 
-  // Sync driver online/offline status from Python Backend
+  // Sync driver online/offline status from Python Backend (FLICKER GUARD IMMUNIZATION)
   const driverStatusSync = async (req, res) => {
     try {
       const { driver_id, is_online } = req.body;
       if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
 
       const _id = safeObjectId(driver_id);
+      if (!_id) return res.status(400).json({ error: "Invalid driver ID format" });
+
       const now = new Date();
+      const targetState = !!is_online;
+
+      // Look up current state first to prevent update spam on your dashboard
+      const existingDriver = await collections.driversCol.findOne({ _id }, { projection: { is_online: 1 } });
+      const wasOnline = existingDriver ? !!existingDriver.is_online : false;
 
       const updateFields = {
-        is_online: !!is_online,
+        is_online: targetState,
         last_seen: now,
       };
 
-      if (is_online) {
+      if (targetState) {
         updateFields.last_heartbeat = now;
       } else {
         updateFields.is_working_today = false;
       }
 
-      if (_id) {
-        await collections.driversCol.updateOne(
-          { _id },
-          { $set: updateFields }
-        );
-      }
+      await collections.driversCol.updateOne({ _id }, { $set: updateFields });
 
-      // IMPORTANT: DO NOT emit repeatedly online/offline spam
-      io.to("admin_room").emit("driver_status_updated", {
-        driver_id,
-        is_online: !!is_online,
-        last_seen: now
-      });
+      // FLICKER GUARD: Only broadcast to your frontend admin room if state actually toggled
+      if (wasOnline !== targetState) {
+        console.log(`🖥️  Dashboard Broadcast: Driver ${driver_id} turned ${targetState ? 'ONLINE' : 'OFFLINE'}`);
 
-      if (!is_online) {
-        io.to("admin_room").emit("driver_availability_updated", {
+        io.to("admin_room").emit("driver_status_updated", {
           driver_id,
-          is_available: false
+          is_online: targetState,
+          last_seen: now
         });
+
+        if (!targetState) {
+          io.to("admin_room").emit("driver_availability_updated", {
+            driver_id,
+            is_available: false
+          });
+        }
+      } else {
+        // No visual change happened, skip rendering pipeline updates gracefully
+        console.log(`🤫 State Unchanged (${targetState ? 'ONLINE' : 'OFFLINE'}). Suppressed duplicate dashboard broadcast for driver ${driver_id}`);
       }
 
       res.json({ success: true });
@@ -111,9 +115,7 @@ module.exports = (io) => {
     }
   };
 
-  // Real-time location relay: called by Python Flask once per throttle window (max every 5s per driver).
-  // Broadcasts coordinates to the dashboard via Socket.IO immediately.
-  // MongoDB lat/lng persistence is handled directly here as well to ensure up-to-date geospatial queries.
+  // Real-time location relay called by Python Flask
   const driverLocation = async (req, res) => {
     try {
       const { driver_id, latitude, longitude, accuracy, timestamp } = req.body;
@@ -121,16 +123,14 @@ module.exports = (io) => {
         return res.status(400).json({ error: "Missing required fields" });
       }
 
-      // Filter out poor GPS accuracy updates to prevent marker jumping (e.g. cell tower triangulation)
       if (accuracy != null && parseFloat(accuracy) > 100.0) {
         console.log(`📡 [driverLocation] Discarded low-accuracy coordinate fix for driver ${driver_id} (${accuracy}m)`);
         return res.json({ success: true, filtered: true, message: "Filtered due to poor accuracy" });
       }
 
       const ts = timestamp || new Date().toISOString();
-
-      // ── Update MongoDB with Coordinates & GeoJSON Point ──
       const _id = safeObjectId(driver_id);
+
       if (_id) {
         await collections.driversCol.updateOne(
           { _id },
@@ -148,7 +148,6 @@ module.exports = (io) => {
         ).catch(e => console.error("❌ Error updating Mongo driver location:", e));
       }
 
-      // ── Store coordinates in Redis GEO set for optimization ──
       const redis = getPubClient();
       if (redis) {
         try {
@@ -162,7 +161,6 @@ module.exports = (io) => {
         }
       }
 
-      // Broadcast to all dashboard clients for live map updates
       io.emit("driver_location_updated", {
         driver_id: String(driver_id),
         latitude: parseFloat(latitude),
@@ -179,7 +177,7 @@ module.exports = (io) => {
     }
   };
 
-  // Sync new order from Python Backend (Mini App)
+  // Sync new order from Python Backend
   const newOrderSync = async (req, res) => {
     try {
       const { order_id } = req.body;
@@ -200,7 +198,7 @@ module.exports = (io) => {
     }
   };
 
-  // Broadcast delivery to ALL online drivers (proxy to Python)
+  // Broadcast delivery to ALL online drivers
   const broadcastToAllDrivers = async (req, res) => {
     try {
       const { delivery_id } = req.body;
@@ -225,7 +223,7 @@ module.exports = (io) => {
     }
   };
 
-  // Broadcast delivery to SPECIFIC nearby drivers (proxy to Python)
+  // Broadcast delivery to SPECIFIC nearby drivers
   const broadcastNearbyDrivers = async (req, res) => {
     try {
       const { delivery_id, driver_ids } = req.body;
@@ -238,7 +236,6 @@ module.exports = (io) => {
         return res.status(400).json({ success: false, message: "Invalid delivery_id format" });
       }
 
-      // Fetch the order to get its pickupLocation
       const order = await collections.ordersCol.findOne({ _id });
       if (!order) {
         return res.status(404).json({ success: false, message: "Order not found" });
@@ -250,23 +247,20 @@ module.exports = (io) => {
         resolvedDriverIds = [];
         if (order.pickupLocation) {
           try {
-            // Find nearby available drivers using MongoDB $near query (max 5 km radius)
             const nearbyDrivers = await collections.driversCol.find({
               is_online: true,
               location: {
                 $near: {
                   $geometry: order.pickupLocation,
-                  $maxDistance: 5000 // 5 km search radius in meters
+                  $maxDistance: 5000 // 5 km radius
                 }
               }
             }).toArray();
             resolvedDriverIds = nearbyDrivers.map(d => d._id.toString());
-            console.log(`🔍 [broadcastNearbyDrivers] Resolved ${resolvedDriverIds.length} nearby drivers via MongoDB $near.`);
           } catch (mongoGeoErr) {
             console.error("❌ MongoDB Geospatial search inside broadcast failed:", mongoGeoErr.message);
           }
 
-          // Fallback/Parallel Redis GEO search if MongoDB search failed or is empty
           if (resolvedDriverIds.length === 0) {
             const redis = getPubClient();
             if (redis) {
@@ -288,7 +282,6 @@ module.exports = (io) => {
                   );
                 }
                 resolvedDriverIds = (redisResults || []).map(r => typeof r === "string" ? r : r.member);
-                console.log(`🚀 [broadcastNearbyDrivers] Resolved ${resolvedDriverIds.length} nearby drivers via Redis GEO.`);
               } catch (redisGeoErr) {
                 console.error("❌ Redis GEO search inside broadcast failed:", redisGeoErr.message);
               }
@@ -301,15 +294,17 @@ module.exports = (io) => {
         return res.status(404).json({ success: false, message: "No nearby online drivers found to notify!" });
       }
 
-      // Addis Ababa is UTC+3. Generate the ISO string with the +03:00 offset.
-      const addisTimeIso = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().replace("Z", "+03:00");
+      // Safe Native Calculation for Addis Ababa Time Zone (UTC+3)
+      const dateTarget = new Date();
+      const tzOffsetMinutes = dateTarget.getTimezoneOffset();
+      // Add explicit 3 hours offset calculation securely
+      const addisTimeIso = new Date(dateTarget.getTime() + (3 * 60 * 60 * 1000) + (tzOffsetMinutes * 60 * 1000))
+        .toISOString().replace("Z", "+03:00");
+
       await collections.ordersCol.updateOne(
         { _id },
         { $set: { broadcast_at: addisTimeIso } }
       );
-      console.log(`💾 Saved broadcast_at ISO timestamp: ${addisTimeIso} for order ${delivery_id}`);
-
-      console.log(`📢 Broadcasting delivery ${delivery_id} to nearby drivers:`, resolvedDriverIds);
 
       const response = await axios.post(
         `${PYTHON_BACKEND_URL}/api/internal/notify_nearby_drivers`,
@@ -318,7 +313,6 @@ module.exports = (io) => {
       );
 
       const count = response.data?.notified_count ?? 0;
-      console.log(`✅ Nearby broadcast sent to ${count} drivers for delivery ${delivery_id}`);
       return res.json({ success: true, notified_count: count, driver_ids: resolvedDriverIds });
     } catch (error) {
       console.error("❌ Broadcast to nearby drivers failed:", error.message);
@@ -334,22 +328,11 @@ module.exports = (io) => {
         return res.status(400).json({ success: false, message: "Missing ID info" });
       }
 
-      let order;
-      order = await collections.ordersCol.findOne({ _id: delivery_id });
+      const order = await collections.ordersCol.findOne({ _id: safeObjectId(delivery_id) });
       if (!order) {
-        try {
-          order = await collections.ordersCol.findOne({ _id: new ObjectId(delivery_id) });
-        } catch (err) {
-          console.log("Invalid ObjectId format, skipping check.");
-        }
-      }
-
-      if (!order) {
-        console.log(` Order ${delivery_id} NOT FOUND in any format.`);
         return res.status(404).json({ success: false, message: "Order not found in Database" });
       }
 
-      console.log(`Order Found! Forwarding to Python: ${PYTHON_BACKEND_URL}/api/internal/notify_driver`);
       const response = await axios.post(
         `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
         { delivery_id, driver_id },
@@ -361,18 +344,16 @@ module.exports = (io) => {
 
       return res.json(response.data);
     } catch (error) {
-      console.error(" Node Proxy Error:", error.message);
+      console.error("Node Proxy Error:", error.message);
       return res.status(500).json({ success: false, error: error.message });
     }
   };
 
-  // Sync availability from Python Backend — persists to DB so refreshes show correct state
+  // Sync availability from Python Backend
   const syncAvailability = async (req, res) => {
     try {
       const { driver_id, is_available } = req.body;
       if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
-
-      console.log(`📋 Availability Sync: ${driver_id} -> ${is_available ? 'WORKING' : 'OFF'}`);
 
       const _id = safeObjectId(driver_id);
       if (_id) {
@@ -399,15 +380,9 @@ module.exports = (io) => {
       const { is_available } = req.body;
       await collections.driversCol.updateOne(
         { _id },
-        {
-          $set: {
-            is_working_today: !!is_available,
-            last_availability_update: new Date()
-          }
-        }
+        { $set: { is_working_today: !!is_available, last_availability_update: new Date() } }
       );
 
-      console.log(`✅ Driver ${req.params.id} availability updated: ${is_available}`);
       io.emit("driver_availability_updated", { driver_id: req.params.id, is_available });
       res.json({ success: true });
     } catch (err) {

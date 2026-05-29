@@ -8,59 +8,51 @@ const {
   emitDriverStatusUpdate
 } = require("../utils/helpers");
 
-const { sendPushNotification } = require("../services/firebaseService");
-
 const PYTHON_BACKEND_URL = (
   process.env.PYTHON_BACKEND_URL ||
   "https://driverappserver-production.up.railway.app"
 ).replace(/\/+$/, "");
 
 function registerSocketHandlers(io) {
-  // =========================
-  // AUTH MIDDLEWARE
-  // =========================
+  // =========================================================
+  // CONNECTION SECURITY AUTHENTICATION MIDDLEWARE
+  // =========================================================
   io.use((socket, next) => {
-    const token = socket.handshake.auth.token;
-    if (!token) return next(new Error("Authentication error"));
+    const token = socket.handshake.auth?.token || socket.handshake.headers?.token;
+    if (!token) return next(new Error("Authentication error: Missing token"));
 
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       socket.user = decoded;
       next();
     } catch (err) {
-      return next(new Error("Invalid token"));
+      return next(new Error("Authentication error: Invalid token"));
     }
   });
 
   io.on("connection", async (socket) => {
-    console.log(`Connected: ${socket.user.email} (${socket.id})`);
+    console.log(`🔌 Securely connected socket client: ${socket.user?.email || "Unknown User"} (${socket.id})`);
 
-    // =========================
-    // ADMIN ROOM
-    // =========================
-    const role = socket.user.role?.toLowerCase();
+    const role = socket.user?.role?.toLowerCase();
     if (["admin", "support", "dispatcher", "call-center"].includes(role)) {
       socket.join("admin_room");
     }
 
-    // =========================
-    // JOIN DRIVER ROOM
-    // =========================
     socket.on("join_driver", (driverId) => {
       if (!driverId) return;
-      socket.join(driverId);
+      socket.join(String(driverId));
     });
 
     socket.on("join_admin", () => {
       socket.join("admin_room");
     });
 
-    // =========================
-    // ORDER EVENTS (UNCHANGED)
-    // =========================
+    // =========================================================
+    // DISPATCH ORDER PIPELINE MANAGEMENT
+    // =========================================================
     socket.on("new_order", async (order) => {
       try {
-        const _id = safeObjectId(order._id);
+        const _id = safeObjectId(order?._id);
         if (!_id) return;
 
         const saved = await collections.ordersCol.findOne({ _id });
@@ -71,7 +63,7 @@ function registerSocketHandlers(io) {
           _id: saved._id.toString()
         });
       } catch (e) {
-        console.error(e);
+        console.error("Socket new_order processing drop error:", e);
       }
     });
 
@@ -96,9 +88,9 @@ function registerSocketHandlers(io) {
       }
     });
 
-    // =========================
-    // DRIVER ASSIGNMENT (UNCHANGED LOGIC)
-    // =========================
+    // =========================================================
+    // DRIVER PROXIED ASSIGNMENT DELEGATION
+    // =========================================================
     socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
       try {
         const orderObjectId = safeObjectId(order_id);
@@ -133,26 +125,24 @@ function registerSocketHandlers(io) {
         const doc = result.value || result;
         const updatedOrder = { ...doc, _id: doc._id.toString() };
 
-        // notify python
         try {
           await axios.post(
             `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
-            { driver_id, delivery_id: updatedOrder._id },
+            { driver_id: String(driver_id), delivery_id: updatedOrder._id },
             {
               headers: {
-                "x-internal-key":
-                  process.env.INTERNAL_KEY || "tolo_internal_secret_2024"
+                "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024"
               },
-              timeout: 3000
+              timeout: 4000
             }
           );
         } catch (e) {
-          console.error("Python notify failed:", e.message);
+          console.error("Python dynamic assignment allocation warning:", e.message);
         }
 
         io.emit("order_updated", updatedOrder);
         emitStatusUpdate(io, updatedOrder);
-        io.to(driver_id).emit("driver_new_order", updatedOrder);
+        io.to(String(driver_id)).emit("driver_new_order", updatedOrder);
 
         ack?.({ success: true, order: updatedOrder });
       } catch (e) {
@@ -160,16 +150,12 @@ function registerSocketHandlers(io) {
       }
     });
 
-    // =========================
-    // ORDER STATUS UPDATE
-    // =========================
     socket.on("update_order_status", async ({ order_id, status }, ack) => {
       try {
         const _id = safeObjectId(order_id);
         if (!_id) return ack?.({ success: false });
 
         const updateData = { status };
-
         const now = new Date().toISOString();
         if (status === "delivered") updateData.completed_at = now;
         if (status === "accepted") updateData.accepted_at = now;
@@ -184,7 +170,6 @@ function registerSocketHandlers(io) {
         if (!doc) return ack?.({ success: false });
 
         const sanitized = { ...doc, _id: doc._id.toString() };
-
         io.emit("order_updated", sanitized);
         emitStatusUpdate(io, sanitized);
 
@@ -195,53 +180,30 @@ function registerSocketHandlers(io) {
     });
 
     // =========================================================
-    // 🔥 FIXED PRESENCE SYSTEM (NO STATE OWNERSHIP HERE)
+    // DRIVER SIGNALLING & LIFECYCLE ROUTERS
     // =========================================================
-
-    /**
-     * ONLY registers activity — does NOT mark online
-     */
     socket.on("driver_online", ({ driverId }) => {
       if (!driverId) return;
-
-      socket.join(driverId);
-
-      // notify backend ONLY (optional)
+      socket.join(String(driverId));
       emitDriverStatusUpdate(io, {
-        driver_id: driverId,
+        driver_id: String(driverId),
         is_online: true
       });
     });
 
-    /**
-     * HEARTBEAT = activity signal ONLY
-     * NO DB WRITES, NO STATE CHANGES
-     */
     socket.on("driver_heartbeat", ({ driverId }) => {
       if (!driverId) return;
-
-      // only forward lightweight update (optional analytics)
       emitDriverStatusUpdate(io, {
-        driver_id: driverId,
+        driver_id: String(driverId),
         last_seen: new Date()
       });
     });
 
-    // =========================================================
-    // DISCONNECT (NO OFFLINE DECISION HERE)
-    // =========================================================
     socket.on("disconnect", () => {
-      console.log("Disconnected:", socket.id);
-
-      // ONLY cleanup socket reference
+      console.log(`🔌 Disconnected clean socket instance mapping: ${socket.id}`);
       collections.driversCol.updateOne(
         { socket_id: socket.id },
-        {
-          $set: {
-            socket_id: null,
-            last_seen: new Date()
-          }
-        }
+        { $set: { socket_id: null, last_seen: new Date() } }
       ).catch(() => { });
     });
   });
