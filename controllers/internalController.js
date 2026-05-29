@@ -87,6 +87,22 @@ module.exports = (io) => {
 
       await collections.driversCol.updateOne({ _id }, { $set: updateFields });
 
+      // Synchronize Redis presence and heartbeat keys dynamically
+      const redis = require("../config/redis").getPubClient();
+      if (redis) {
+        try {
+          if (targetState) {
+            await redis.set(`driver_presence:${driver_id}`, "online", { EX: 45 });
+            await redis.set(`driver_heartbeat:${driver_id}`, now.toISOString(), { EX: 86400 });
+          } else {
+            await redis.del(`driver_presence:${driver_id}`);
+            await redis.del(`driver_heartbeat:${driver_id}`);
+          }
+        } catch (redisErr) {
+          console.error("❌ Redis sync failed in driverStatusSync:", redisErr.message);
+        }
+      }
+
       // FLICKER GUARD: Only broadcast to your frontend admin room if state actually toggled
       if (wasOnline !== targetState) {
         console.log(`🖥️  Dashboard Broadcast: Driver ${driver_id} turned ${targetState ? 'ONLINE' : 'OFFLINE'}`);
