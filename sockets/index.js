@@ -6,7 +6,6 @@ const {
   safeObjectId,
   broadcastUpdate,
   emitStatusUpdate,
-  emitDriverStatusUpdate
 } = require("../utils/helpers");
 
 const PYTHON_BACKEND_URL = (
@@ -34,18 +33,22 @@ function registerSocketHandlers(io) {
   io.on("connection", async (socket) => {
     console.log(`🔌 Securely connected socket client: ${socket.user?.email || "Unknown User"} (${socket.id})`);
 
+    // Ensure all variants of support/admin staff land safely in the admin_room channel
     const role = socket.user?.role?.toLowerCase();
     if (["admin", "support", "dispatcher", "call-center"].includes(role)) {
       socket.join("admin_room");
+      console.log(`🎟️ Socket ${socket.id} auto-joined admin_room via token credentials.`);
     }
+
+    // Explicit room overrides requested by dashboard elements
+    socket.on("join_admin", () => {
+      socket.join("admin_room");
+      console.log(`🎟️ Explicit dashboard request: joined admin_room channel.`);
+    });
 
     socket.on("join_driver", (driverId) => {
       if (!driverId) return;
       socket.join(String(driverId));
-    });
-
-    socket.on("join_admin", () => {
-      socket.join("admin_room");
     });
 
     // =========================================================
@@ -59,8 +62,9 @@ function registerSocketHandlers(io) {
         const saved = await collections.ordersCol.findOne({ _id });
         if (!saved) return;
 
-        io.emit("order_created", {
+        io.to("admin_room").emit("order_created", {
           ...saved,
+          ...order, // Fallback fields
           _id: saved._id.toString()
         });
       } catch (e) {
@@ -82,7 +86,11 @@ function registerSocketHandlers(io) {
         const doc = res.value || res;
         if (!doc) return ack?.({ success: false });
 
-        broadcastUpdate(io, doc);
+        // Relay live shifts cleanly to both structural targets
+        const sanitized = { ...doc, _id: doc._id.toString() };
+        io.to("admin_room").emit("order_updated", sanitized);
+        emitStatusUpdate(io, sanitized);
+
         ack?.({ success: true });
       } catch (e) {
         ack?.({ success: false });
@@ -98,7 +106,7 @@ function registerSocketHandlers(io) {
         const driverObjectId = safeObjectId(driver_id);
 
         if (!orderObjectId || !driverObjectId) {
-          return ack?.({ success: false });
+          return ack?.({ success: false, error: "Invalid Object IDs passed" });
         }
 
         const [order, driver] = await Promise.all([
@@ -107,7 +115,7 @@ function registerSocketHandlers(io) {
         ]);
 
         if (!order || !driver) {
-          return ack?.({ success: false });
+          return ack?.({ success: false, error: "Target entities not found" });
         }
 
         const update = {
@@ -126,6 +134,7 @@ function registerSocketHandlers(io) {
         const doc = result.value || result;
         const updatedOrder = { ...doc, _id: doc._id.toString() };
 
+        // Async Python Notification Handshake
         try {
           await axios.post(
             `${PYTHON_BACKEND_URL}/api/internal/notify_driver`,
@@ -141,13 +150,20 @@ function registerSocketHandlers(io) {
           console.error("Python dynamic assignment allocation warning:", e.message);
         }
 
-        io.emit("order_updated", updatedOrder);
-        emitStatusUpdate(io, updatedOrder);
+        // Broadcasters unified to target specific isolated dashboard views
+        io.to("admin_room").emit("order_updated", updatedOrder);
+        io.to("admin_room").emit("order_status_updated", {
+          order_id: updatedOrder._id,
+          status: "pending",
+          assigned_driver_id: String(driver_id)
+        });
+
         io.to(String(driver_id)).emit("driver_new_order", updatedOrder);
 
         ack?.({ success: true, order: updatedOrder });
       } catch (e) {
-        ack?.({ success: false });
+        console.error("Critical error in assign_driver handler:", e);
+        ack?.({ success: false, error: e.message });
       }
     });
 
@@ -171,8 +187,14 @@ function registerSocketHandlers(io) {
         if (!doc) return ack?.({ success: false });
 
         const sanitized = { ...doc, _id: doc._id.toString() };
-        io.emit("order_updated", sanitized);
-        emitStatusUpdate(io, sanitized);
+
+        io.to("admin_room").emit("order_updated", sanitized);
+        io.to("admin_room").emit("order_status_updated", {
+          order_id: sanitized._id,
+          status: sanitized.status,
+          completed_at: sanitized.completed_at,
+          accepted_at: sanitized.accepted_at
+        });
 
         ack?.({ success: true });
       } catch (e) {
@@ -181,78 +203,74 @@ function registerSocketHandlers(io) {
     });
 
     // =========================================================
-    // DRIVER SIGNALLING & LIFECYCLE ROUTERS
+    // DRIVER SIGNALLING & LIFECYCLE ROUTERS (COLON SEPARATED)
     // =========================================================
     socket.on("driver_online", async ({ driverId }) => {
       if (!driverId) return;
       socket.join(String(driverId));
 
-      const _id = safeObjectId(driverId);
       const now = new Date();
-      if (_id) {
-        await collections.driversCol.updateOne(
-          { _id },
-          {
-            $set: {
-              is_online: true,
-              socket_id: socket.id,
-              last_seen: now,
-              last_heartbeat: now
-            }
-          }
-        ).catch(e => console.error("❌ Error setting driver online in Mongo:", e));
-      }
-
       const redis = getPubClient();
+
       if (redis) {
         try {
-          await redis.set(`driver_presence:${driverId}`, "1", { EX: 45 });
+          // Unified with your background worker format string patterns using colons
+          await redis.set(`driver_presence:${driverId}`, "online", { EX: 45 });
           await redis.set(`driver_heartbeat:${driverId}`, now.toISOString(), { EX: 86400 });
         } catch (err) {
-          console.error("❌ Error writing presence to Redis:", err.message);
+          console.error("❌ Redis write warning during driver_online:", err.message);
         }
       }
 
-      emitDriverStatusUpdate(io, {
+      // Update disk asynchronously to protect performance loops
+      const _id = safeObjectId(driverId);
+      if (_id) {
+        collections.driversCol.updateOne(
+          { _id },
+          { $set: { is_online: true, socket_id: socket.id, last_seen: now, last_heartbeat: now } }
+        ).catch(e => console.error("❌ Mongo write drop:", e));
+      }
+
+      // Explicit payload matching structural keys in Front1
+      io.to("admin_room").emit("driver_status_updated", {
         driver_id: String(driverId),
+        driverId: String(driverId),
         is_online: true,
-        last_seen: now,
-        last_heartbeat: now
+        status: "online",
+        last_seen: now.toISOString(),
+        last_heartbeat: now.toISOString()
       });
     });
 
     socket.on("driver_offline", async ({ driverId }) => {
       if (!driverId) return;
 
-      const _id = safeObjectId(driverId);
       const now = new Date();
-      if (_id) {
-        await collections.driversCol.updateOne(
-          { _id },
-          {
-            $set: {
-              is_online: false,
-              socket_id: null,
-              last_seen: now
-            }
-          }
-        ).catch(e => console.error("❌ Error setting driver offline in Mongo:", e));
-      }
-
       const redis = getPubClient();
+
       if (redis) {
         try {
           await redis.del(`driver_presence:${driverId}`);
           await redis.del(`driver_heartbeat:${driverId}`);
         } catch (err) {
-          console.error("❌ Error deleting presence from Redis:", err.message);
+          console.error("❌ Redis deletion error:", err.message);
         }
       }
 
-      emitDriverStatusUpdate(io, {
+      const _id = safeObjectId(driverId);
+      if (_id) {
+        collections.driversCol.updateOne(
+          { _id },
+          { $set: { is_online: false, socket_id: null, last_seen: now } }
+        ).catch(() => { });
+      }
+
+      io.to("admin_room").emit("driver_status_updated", {
         driver_id: String(driverId),
+        driverId: String(driverId),
         is_online: false,
-        last_seen: now
+        status: "offline",
+        last_seen: now.toISOString()
       });
     });
 
@@ -260,32 +278,34 @@ function registerSocketHandlers(io) {
       if (!driverId) return;
 
       const now = new Date();
-
       const redis = getPubClient();
+
       if (redis) {
         try {
-          // Set driver_presence key with 45s TTL (comfortably covers 20s heartbeats)
-          await redis.set(`driver_presence:${driverId}`, "1", { EX: 45 });
-          // Store actual heartbeat timestamp in Redis (24-hour retention)
+          // Keep keys matching keyspaceListener patterns identically
+          await redis.set(`driver_presence:${driverId}`, "online", { EX: 45 });
           await redis.set(`driver_heartbeat:${driverId}`, now.toISOString(), { EX: 86400 });
         } catch (err) {
-          console.error("❌ Error writing heartbeat to Redis:", err.message);
+          console.error("❌ Redis heartbeat update failed:", err.message);
         }
       }
 
-      emitDriverStatusUpdate(io, {
+      io.to("admin_room").emit("driver_status_updated", {
         driver_id: String(driverId),
+        driverId: String(driverId),
         is_online: true,
-        last_seen: now,
-        last_heartbeat: now
+        status: "online",
+        last_seen: now.toISOString(),
+        last_heartbeat: now.toISOString()
       });
     });
 
     socket.on("disconnect", () => {
       console.log(`🔌 Disconnected clean socket instance mapping: ${socket.id}`);
+      // Nullify active link without overriding state (Let the Keyspace handler process authoritative drops)
       collections.driversCol.updateOne(
         { socket_id: socket.id },
-        { $set: { socket_id: null, last_seen: new Date() } }
+        { $set: { socket_id: null } }
       ).catch(() => { });
     });
   });
