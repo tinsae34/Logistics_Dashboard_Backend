@@ -197,6 +197,9 @@ function registerSocketHandlers(io) {
     });
 
     // 6. Presence System Handlers
+    // ===============================
+    // DRIVER ONLINE (ONLY SET ONLINE)
+    // ===============================
     socket.on("driver_online", async ({ driverId }) => {
       try {
         const _id = safeObjectId(driverId);
@@ -227,6 +230,9 @@ function registerSocketHandlers(io) {
       }
     });
 
+    // ===============================
+    // HEARTBEAT (ONLY REFRESH TIME)
+    // ===============================
     socket.on("driver_heartbeat", async ({ driverId }) => {
       try {
         const _id = safeObjectId(driverId);
@@ -239,21 +245,20 @@ function registerSocketHandlers(io) {
           {
             $set: {
               last_seen: now,
-              last_heartbeat: now,
-              is_online: true
+              last_heartbeat: now
             }
           }
         );
+
       } catch (err) {
         console.error("driver_heartbeat error:", err);
       }
     });
 
-    // 7. Handle Disconnect
-    socket.on("disconnect", async (reason) => {
-      console.log("Client disconnected:", socket.id, reason);
-
-      // ONLY cleanup socket reference
+    // ===============================
+    // DISCONNECT (NO OFFLINE MARKING)
+    // ===============================
+    socket.on("disconnect", async () => {
       try {
         await collections.driversCol.updateOne(
           { socket_id: socket.id },
@@ -264,6 +269,7 @@ function registerSocketHandlers(io) {
             }
           }
         );
+
       } catch (err) {
         console.error("Disconnect cleanup error:", err);
       }
