@@ -103,25 +103,20 @@ module.exports = (io) => {
         }
       }
 
-      // FLICKER GUARD: Only broadcast to your frontend admin room if state actually toggled
-      if (wasOnline !== targetState) {
-        console.log(`🖥️  Dashboard Broadcast: Driver ${driver_id} turned ${targetState ? 'ONLINE' : 'OFFLINE'}`);
+      // Broadcast status update directly to the dashboard
+      console.log(`🖥️  Dashboard Broadcast: Driver ${driver_id} is ${targetState ? 'ONLINE' : 'OFFLINE'}`);
 
-        io.to("admin_room").emit("driver_status_updated", {
+      io.to("admin_room").emit("driver_status_updated", {
+        driver_id,
+        is_online: targetState,
+        last_seen: now
+      });
+
+      if (!targetState) {
+        io.to("admin_room").emit("driver_availability_updated", {
           driver_id,
-          is_online: targetState,
-          last_seen: now
+          is_available: false
         });
-
-        if (!targetState) {
-          io.to("admin_room").emit("driver_availability_updated", {
-            driver_id,
-            is_available: false
-          });
-        }
-      } else {
-        // No visual change happened, skip rendering pipeline updates gracefully
-        console.log(`🤫 State Unchanged (${targetState ? 'ONLINE' : 'OFFLINE'}). Suppressed duplicate dashboard broadcast for driver ${driver_id}`);
       }
 
       res.json({ success: true });
