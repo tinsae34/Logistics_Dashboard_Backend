@@ -63,6 +63,7 @@ module.exports = (io) => {
     }
   };
 
+  // Sync driver online/offline status from Python Backend
   const driverStatusSync = async (req, res) => {
     try {
       const { driver_id, is_online } = req.body;
@@ -72,12 +73,14 @@ module.exports = (io) => {
       const now = new Date();
 
       const updateFields = {
-        last_seen: now
+        is_online: !!is_online,
+        last_seen: now,
       };
 
       if (is_online) {
-        updateFields.is_online = true;
         updateFields.last_heartbeat = now;
+      } else {
+        updateFields.is_working_today = false;
       }
 
       if (_id) {
@@ -87,17 +90,21 @@ module.exports = (io) => {
         );
       }
 
-      // IMPORTANT: throttle offline events
-      if (is_online) {
-        io.to("admin_room").emit("driver_status_updated", {
+      // IMPORTANT: DO NOT emit repeatedly online/offline spam
+      io.to("admin_room").emit("driver_status_updated", {
+        driver_id,
+        is_online: !!is_online,
+        last_seen: now
+      });
+
+      if (!is_online) {
+        io.to("admin_room").emit("driver_availability_updated", {
           driver_id,
-          is_online: true,
-          last_seen: now
+          is_available: false
         });
       }
 
       res.json({ success: true });
-
     } catch (err) {
       console.error("driver-status-sync error:", err);
       res.status(500).json({ error: "Failed" });
@@ -408,48 +415,10 @@ module.exports = (io) => {
       res.status(500).json({ error: "Internal server error" });
     }
   };
-  const driverHeartbeat = async (req, res) => {
-    try {
-      const { driver_id } = req.body;
 
-      if (!driver_id) {
-        return res.status(400).json({ error: "Missing driver_id" });
-      }
-
-      const _id = safeObjectId(driver_id);
-      const now = new Date();
-
-      // 1. Update MongoDB heartbeat
-      if (_id) {
-        await collections.driversCol.updateOne(
-          { _id },
-          {
-            $set: {
-              last_heartbeat: now,
-              last_seen: now,
-              is_online: true
-            }
-          }
-        );
-      }
-
-      // 2. Refresh Redis TTL key (THIS is what your monitor depends on)
-      const redis = getPubClient();
-      if (redis) {
-        await redis.set(`driver_alive:${driver_id}`, "1", {
-          EX: 60 // must match your Flask monitor TTL window
-        });
-      }
-
-      return res.json({ success: true });
-    } catch (err) {
-      console.error("driverHeartbeat error:", err);
-      return res.status(500).json({ error: "Heartbeat failed" });
-    }
-  };
   return {
     statusSync, driverStatusSync, driverLocation,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
-    broadcastToAllDrivers, broadcastNearbyDrivers, driverHeartbeat,
+    broadcastToAllDrivers, broadcastNearbyDrivers,
   };
 };
