@@ -203,6 +203,7 @@ function registerSocketHandlers(io) {
         if (!_id) return;
 
         const now = new Date();
+
         await collections.driversCol.updateOne(
           { _id },
           {
@@ -215,7 +216,12 @@ function registerSocketHandlers(io) {
           }
         );
 
-        emitDriverStatusUpdate(io, { _id: driverId, is_online: true, last_seen: now });
+        emitDriverStatusUpdate(io, {
+          driver_id: driverId,
+          is_online: true,
+          last_seen: now
+        });
+
       } catch (err) {
         console.error("driver_online error:", err);
       }
@@ -227,9 +233,16 @@ function registerSocketHandlers(io) {
         if (!_id) return;
 
         const now = new Date();
+
         await collections.driversCol.updateOne(
           { _id },
-          { $set: { last_seen: now, last_heartbeat: now } }
+          {
+            $set: {
+              last_seen: now,
+              last_heartbeat: now,
+              is_online: true
+            }
+          }
         );
       } catch (err) {
         console.error("driver_heartbeat error:", err);
@@ -237,27 +250,22 @@ function registerSocketHandlers(io) {
     });
 
     // 7. Handle Disconnect
-    socket.on("disconnect", async () => {
-      console.log(" Client disconnected:", socket.id);
+    socket.on("disconnect", async (reason) => {
+      console.log("Client disconnected:", socket.id, reason);
+
+      // ONLY cleanup socket reference
       try {
-        // Find driver by socket_id and set them offline
-        const driver = await collections.driversCol.findOne({ socket_id: socket.id });
-        if (driver) {
-          const now = new Date();
-          await collections.driversCol.updateOne(
-            { _id: driver._id },
-            {
-              $set: {
-                is_online: false,
-                socket_id: null,
-                last_seen: now
-              }
+        await collections.driversCol.updateOne(
+          { socket_id: socket.id },
+          {
+            $set: {
+              socket_id: null,
+              last_seen: new Date()
             }
-          );
-          emitDriverStatusUpdate(io, { _id: driver._id.toString(), is_online: false, last_seen: now });
-        }
+          }
+        );
       } catch (err) {
-        console.error("Disconnect presence error:", err);
+        console.error("Disconnect cleanup error:", err);
       }
     });
   });
