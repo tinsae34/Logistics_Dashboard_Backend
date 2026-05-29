@@ -37,11 +37,14 @@ const PORT = process.env.PORT || 5001;
   // 4. Register Socket.IO handlers
   registerSocketHandlers(io);
 
-  // 5. NO WORKERS - Python backend handles driver status
-  console.log("⚠️ Node.js workers DISABLED - Python backend handles driver presence");
+  // 5. Start heartbeat scheduler for automatic offline detection
+  console.log("✅ Starting heartbeat scheduler for automatic offline detection");
+  startHeartbeatScheduler(io);
+
+  // Note: Location sync and presence keyspace listener remain disabled
+  // Python backend handles location updates
   // startLocationSyncWorker(collections.driversCol, io);
   // startPresenceKeyspaceListener(collections.driversCol, io);
-  // startHeartbeatScheduler(io);
 
   // 6. Start server
   server.listen(PORT, () =>
