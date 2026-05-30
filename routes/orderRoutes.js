@@ -15,6 +15,7 @@ module.exports = (io) => {
   router.post("/api/update_delivery_field/:id", authenticate, ctrl.updateDeliveryField);
   router.post("/api/assign_driver/:id", authenticate, ctrl.assignDriver);
   router.post("/api/approve_delivery/:id", authenticate, ctrl.approveDelivery);
+  router.post("/api/orders/broadcast-nearby", authenticate, ctrl.broadcastToNearby);
 
   return router;
 };

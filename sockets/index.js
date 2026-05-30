@@ -98,6 +98,66 @@ function registerSocketHandlers(io) {
     });
 
     // =========================================================
+    // ORDER BROADCAST TO NEARBY DRIVERS
+    // =========================================================
+    socket.on("broadcast_to_nearby", async ({ order_id, driver_ids }, ack) => {
+      try {
+        const orderObjectId = safeObjectId(order_id);
+        if (!orderObjectId) {
+          return ack?.({ success: false, error: "Invalid order ID" });
+        }
+
+        if (!Array.isArray(driver_ids) || driver_ids.length === 0) {
+          return ack?.({ success: false, error: "Invalid or empty driver_ids array" });
+        }
+
+        // Verify order exists
+        const order = await collections.ordersCol.findOne({ _id: orderObjectId });
+        if (!order) {
+          return ack?.({ success: false, error: "Order not found" });
+        }
+
+        const broadcast_at = new Date().toISOString();
+
+        // Update order document with broadcast metadata
+        await collections.ordersCol.updateOne(
+          { _id: orderObjectId },
+          {
+            $set: {
+              broadcast_at,
+              broadcast_driver_ids: driver_ids,
+              broadcast_expired: false
+            }
+          }
+        );
+
+        // Emit order_broadcast event to admin_room for map visualization
+        io.to("admin_room").emit("order_broadcast", {
+          order_id: order_id,
+          driver_ids: driver_ids,
+          broadcast_at: broadcast_at
+        });
+
+        // Emit driver_new_order event to each driver in driver_ids array
+        driver_ids.forEach(driverId => {
+          io.to(String(driverId)).emit("driver_new_order", {
+            order_id: order_id,
+            _id: order_id,
+            ...order,
+            broadcast_at
+          });
+        });
+
+        console.log(`📢 Order ${order_id} broadcast to ${driver_ids.length} drivers`);
+
+        ack?.({ success: true, broadcast_at });
+      } catch (e) {
+        console.error("broadcast_to_nearby error:", e);
+        ack?.({ success: false, error: e.message });
+      }
+    });
+
+    // =========================================================
     // DRIVER PROXIED ASSIGNMENT DELEGATION
     // =========================================================
     socket.on("assign_driver", async ({ order_id, driver_id }, ack) => {
@@ -193,9 +253,19 @@ function registerSocketHandlers(io) {
         io.to("admin_room").emit("order_status_updated", {
           order_id: sanitized._id,
           status: sanitized.status,
+          driver_id: sanitized.assigned_driver_id?.toString(), // Include driver_id for state cleanup
           completed_at: sanitized.completed_at,
           accepted_at: sanitized.accepted_at
         });
+
+        // Emit order_accepted event specifically for map visualization
+        if (status === "accepted" && sanitized.assigned_driver_id) {
+          io.to("admin_room").emit("order_accepted", {
+            order_id: sanitized._id,
+            driver_id: sanitized.assigned_driver_id.toString(),
+            accepted_at: sanitized.accepted_at || now
+          });
+        }
 
         ack?.({ success: true });
       } catch (e) {

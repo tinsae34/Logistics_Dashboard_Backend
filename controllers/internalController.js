@@ -62,17 +62,30 @@ module.exports = (io) => {
   const driverStatusSync = async (req, res) => {
     try {
       const { driver_id, is_online } = req.body;
+      console.log(`🔄 [driverStatusSync] Received: driver_id=${driver_id}, is_online=${is_online}`);
+
       if (!driver_id) return res.status(400).json({ error: "Missing driver_id" });
 
       const _id = safeObjectId(driver_id);
-      if (!_id) return res.status(400).json({ error: "Invalid driver ID format" });
+      if (!_id) {
+        console.error(`❌ [driverStatusSync] Invalid driver ID format: ${driver_id}`);
+        return res.status(400).json({ error: "Invalid driver ID format" });
+      }
 
       const now = new Date();
       const targetState = !!is_online;
 
       // Look up current state first to prevent update spam on your dashboard
-      const existingDriver = await collections.driversCol.findOne({ _id }, { projection: { is_online: 1 } });
-      const wasOnline = existingDriver ? !!existingDriver.is_online : false;
+      const existingDriver = await collections.driversCol.findOne({ _id }, { projection: { is_online: 1, name: 1 } });
+      if (!existingDriver) {
+        console.error(`❌ [driverStatusSync] Driver not found: ${driver_id}`);
+        return res.status(404).json({ error: "Driver not found" });
+      }
+
+      const wasOnline = !!existingDriver.is_online;
+      const driverName = existingDriver.name || "Unknown";
+
+      console.log(`🔍 [driverStatusSync] Driver ${driverName} (${driver_id}): was ${wasOnline ? 'ONLINE' : 'OFFLINE'}, setting to ${targetState ? 'ONLINE' : 'OFFLINE'}`);
 
       const updateFields = {
         is_online: targetState,
@@ -85,7 +98,8 @@ module.exports = (io) => {
         updateFields.is_working_today = false;
       }
 
-      await collections.driversCol.updateOne({ _id }, { $set: updateFields });
+      const updateResult = await collections.driversCol.updateOne({ _id }, { $set: updateFields });
+      console.log(`📝 [driverStatusSync] MongoDB update: matched=${updateResult.matchedCount}, modified=${updateResult.modifiedCount}`);
 
       // Synchronize Redis presence and heartbeat keys dynamically
       const redis = require("../config/redis").getPubClient();
@@ -94,9 +108,11 @@ module.exports = (io) => {
           if (targetState) {
             await redis.set(`driver_presence:${driver_id}`, "online", { EX: 45 });
             await redis.set(`driver_heartbeat:${driver_id}`, now.toISOString(), { EX: 86400 });
+            console.log(`✅ [driverStatusSync] Redis keys set for driver ${driver_id}`);
           } else {
             await redis.del(`driver_presence:${driver_id}`);
             await redis.del(`driver_heartbeat:${driver_id}`);
+            console.log(`🗑️ [driverStatusSync] Redis keys deleted for driver ${driver_id}`);
           }
         } catch (redisErr) {
           console.error("❌ Redis sync failed in driverStatusSync:", redisErr.message);
@@ -104,12 +120,13 @@ module.exports = (io) => {
       }
 
       // Broadcast status update directly to the dashboard
-      console.log(`🖥️  Dashboard Broadcast: Driver ${driver_id} is ${targetState ? 'ONLINE' : 'OFFLINE'}`);
+      const adminRoomSize = io.sockets.adapter.rooms.get("admin_room")?.size || 0;
+      console.log(`📡 [driverStatusSync] Broadcasting to admin_room (${adminRoomSize} clients): Driver ${driverName} is ${targetState ? 'ONLINE' : 'OFFLINE'}`);
 
       io.to("admin_room").emit("driver_status_updated", {
         driver_id,
         is_online: targetState,
-        last_seen: now
+        last_seen: now.toISOString()
       });
 
       if (!targetState) {
@@ -119,9 +136,10 @@ module.exports = (io) => {
         });
       }
 
+      console.log(`✅ [driverStatusSync] Complete for driver ${driverName}`);
       res.json({ success: true });
     } catch (err) {
-      console.error("driver-status-sync error:", err);
+      console.error("❌ driver-status-sync error:", err);
       res.status(500).json({ error: "Failed" });
     }
   };

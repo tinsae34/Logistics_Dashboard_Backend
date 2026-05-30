@@ -323,7 +323,7 @@ module.exports = (io) => {
               try {
                 const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "http://localhost:5000").replace(/\/+$/, "");
                 const internalKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
-                
+
                 await axios.post(`${PYTHON_URL}/api/internal/wallet_update`, {
                   driver_id: driverObjId.toString(),
                   balance: newBalance
@@ -482,9 +482,92 @@ module.exports = (io) => {
     }
   };
 
+  const broadcastToNearby = async (req, res) => {
+    try {
+      const { order_id, driver_ids } = req.body;
+
+      // Validate order_id parameter
+      const orderObjectId = safeObjectId(order_id);
+      if (!orderObjectId) {
+        return res.status(400).json({ error: "Invalid order_id" });
+      }
+
+      // Validate driver_ids parameter
+      if (!Array.isArray(driver_ids) || driver_ids.length === 0) {
+        return res.status(400).json({ error: "driver_ids must be a non-empty array" });
+      }
+
+      // Filter out invalid ObjectIds from driver_ids array
+      const validDriverIds = driver_ids
+        .map(id => {
+          const objId = safeObjectId(id);
+          return objId ? objId.toString() : null;
+        })
+        .filter(id => id !== null);
+
+      if (validDriverIds.length === 0) {
+        return res.status(400).json({ error: "No valid driver IDs provided" });
+      }
+
+      // Verify order exists
+      const order = await collections.ordersCol.findOne({ _id: orderObjectId });
+      if (!order) {
+        return res.status(404).json({ error: "Order not found" });
+      }
+
+      const broadcast_at = new Date().toISOString();
+
+      // Update order document with broadcast metadata
+      await collections.ordersCol.updateOne(
+        { _id: orderObjectId },
+        {
+          $set: {
+            broadcast_at,
+            broadcast_driver_ids: validDriverIds,
+            broadcast_expired: false
+          }
+        }
+      );
+
+      // Emit order_broadcast event to admin_room via Socket.IO
+      io.to("admin_room").emit("order_broadcast", {
+        order_id: order_id,
+        driver_ids: validDriverIds,
+        broadcast_at: broadcast_at
+      });
+
+      console.log(`📢 Order ${order_id} broadcast to ${validDriverIds.length} drivers via HTTP endpoint`);
+
+      // Call Python backend /api/internal/broadcast_order endpoint to notify drivers
+      // Handle Python backend failures gracefully (log error but don't fail request)
+      const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "http://localhost:5000").replace(/\/+$/, "");
+      const internalKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
+
+      try {
+        await axios.post(
+          `${PYTHON_URL}/api/internal/broadcast_order`,
+          { order_id: order_id, driver_ids: validDriverIds },
+          {
+            headers: { "x-internal-key": internalKey },
+            timeout: 5000
+          }
+        );
+        console.log(`✅ Python backend notified successfully for order ${order_id}`);
+      } catch (pythonErr) {
+        // Log error but don't fail the request
+        console.error(`⚠️ Python backend broadcast notification failed (non-fatal):`, pythonErr.message);
+      }
+
+      res.json({ success: true, broadcast_at, notified_drivers: validDriverIds.length });
+    } catch (err) {
+      console.error("❌ broadcastToNearby error:", err);
+      res.status(500).json({ error: "Server error" });
+    }
+  };
+
   return {
     createDelivery, updateDelivery, deleteOrder,
     updateDeliveryStatus, updateDeliveryField, assignDriver,
-    approveDelivery, getDeliveries, getReferrals,
+    approveDelivery, getDeliveries, getReferrals, broadcastToNearby,
   };
 };
