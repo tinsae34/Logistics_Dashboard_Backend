@@ -232,6 +232,7 @@ module.exports = (io) => {
   };
 
   // Broadcast delivery to ALL online drivers
+  // Broadcast delivery ONLY to online OUTSOURCE drivers
   const broadcastToAllDrivers = async (req, res) => {
     try {
       const { delivery_id } = req.body;
@@ -239,19 +240,36 @@ module.exports = (io) => {
         return res.status(400).json({ success: false, message: "Missing delivery_id" });
       }
 
-      console.log(`📢 Broadcasting delivery ${delivery_id} to all online drivers...`);
+      console.log(`📢 Finding all online outsource drivers for delivery ${delivery_id}...`);
 
+      // 1. Fetch only drivers who are online and marked as outsource
+      // Note: Adjust the 'type' field name or 'outsource' value based on your actual MongoDB schema definition
+      const outsourceDrivers = await collections.driversCol.find({
+        is_online: true,
+        driver_type: "outsource"
+      }).toArray();
+
+      const driverIds = outsourceDrivers.map(d => d._id.toString());
+
+      if (driverIds.length === 0) {
+        console.log(`⚠️ No online outsource drivers found for delivery ${delivery_id}`);
+        return res.status(404).json({ success: false, message: "No online outsource drivers found!" });
+      }
+
+      console.log(`📢 Sending broadcast to ${driverIds.length} outsource drivers...`);
+
+      // 2. Forward the filtered list to the targeted Python internal endpoint
       const response = await axios.post(
-        `${PYTHON_BACKEND_URL}/api/internal/notify_all_drivers`,
-        { delivery_id },
+        `${PYTHON_BACKEND_URL}/api/internal/notify_nearby_drivers`,
+        { delivery_id, driver_ids: driverIds },
         { headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" } }
       );
 
       const count = response.data?.notified_count ?? 0;
-      console.log(`✅ Broadcast sent to ${count} drivers for delivery ${delivery_id}`);
-      return res.json({ success: true, notified_count: count });
+      console.log(`✅ Broadcast sent to ${count} outsource drivers for delivery ${delivery_id}`);
+      return res.json({ success: true, notified_count: count, driver_ids: driverIds });
     } catch (error) {
-      console.error("❌ Broadcast to all drivers failed:", error.message);
+      console.error("❌ Broadcast to outsource drivers failed:", error.message);
       return res.status(500).json({ success: false, error: error.message });
     }
   };
