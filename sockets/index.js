@@ -167,7 +167,7 @@ function registerSocketHandlers(io) {
       }
     });
 
-    socket.on("update_order_status", async ({ order_id, status }, ack) => {
+    socket.on("update_order_status", async ({ order_id, status, reason }, ack) => {
       try {
         const _id = safeObjectId(order_id);
         if (!_id) return ack?.({ success: false });
@@ -176,6 +176,7 @@ function registerSocketHandlers(io) {
         const now = new Date().toISOString();
         if (status === "delivered") updateData.completed_at = now;
         if (status === "accepted") updateData.accepted_at = now;
+        if (status === "unsuccessful" && reason) updateData.unsuccess_reason = reason;
 
         const result = await collections.ordersCol.findOneAndUpdate(
           { _id },
