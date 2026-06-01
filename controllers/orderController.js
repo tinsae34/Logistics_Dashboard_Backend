@@ -12,6 +12,8 @@ module.exports = (io) => {
         username, source, pickup, dropoff, sender_phone,
         receiver_phone, full_address, quantity, item_description,
         payment_from_sender_or_receiver, delivery_type, price,
+        pickupLocation: pickupLocationFromClient,
+        dropoffLocation: dropoffLocationFromClient
       } = req.body;
 
       const { timestamp, createdAt } = getAddisTime();
@@ -20,7 +22,16 @@ module.exports = (io) => {
       let pickupLocation = null;
       let pickupLng = null;
       let pickupLat = null;
-      if (pickup && typeof pickup === "string") {
+
+      // First, try to use the pickupLocation from the autocomplete
+      if (pickupLocationFromClient && pickupLocationFromClient.coordinates) {
+        pickupLocation = pickupLocationFromClient;
+        pickupLng = pickupLocationFromClient.coordinates[0];
+        pickupLat = pickupLocationFromClient.coordinates[1];
+        console.log(`✅ Using autocomplete coordinates: [${pickupLng}, ${pickupLat}]`);
+      }
+      // Fallback: parse from pickup string if it's in "lat,lng" format
+      else if (pickup && typeof pickup === "string") {
         const parts = pickup.split(",");
         if (parts.length === 2) {
           const lat = parseFloat(parts[0].trim());
@@ -29,6 +40,25 @@ module.exports = (io) => {
             pickupLng = lng;
             pickupLat = lat;
             pickupLocation = {
+              type: "Point",
+              coordinates: [lng, lat]
+            };
+            console.log(`✅ Parsed coordinates from pickup string: [${pickupLng}, ${pickupLat}]`);
+          }
+        }
+      }
+
+      // Parse dropoff location similarly
+      let dropoffLocation = null;
+      if (dropoffLocationFromClient && dropoffLocationFromClient.coordinates) {
+        dropoffLocation = dropoffLocationFromClient;
+      } else if (dropoff && typeof dropoff === "string") {
+        const parts = dropoff.split(",");
+        if (parts.length === 2) {
+          const lat = parseFloat(parts[0].trim());
+          const lng = parseFloat(parts[1].trim());
+          if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+            dropoffLocation = {
               type: "Point",
               coordinates: [lng, lat]
             };
@@ -45,7 +75,8 @@ module.exports = (io) => {
         item_description, payment_from_sender_or_receiver, delivery_type,
         price: price !== undefined && price !== null ? Number(price) : null,
         timestamp, createdAt, status: "pending",
-        pickupLocation
+        pickupLocation,
+        dropoffLocation
       };
 
       const result = await collections.ordersCol.insertOne(newOrder);
@@ -132,8 +163,12 @@ module.exports = (io) => {
         updates.price = Number(updates.price);
       }
 
-      // Sync pickupLocation if pickup is provided and modified
-      if (updates.pickup !== undefined) {
+      // Handle pickupLocation from autocomplete or parse from pickup string
+      if (updates.pickupLocation && updates.pickupLocation.coordinates) {
+        // Use the location from autocomplete
+        console.log(`✅ Updating with autocomplete pickupLocation`);
+      } else if (updates.pickup !== undefined) {
+        // Fallback: parse from pickup string if it's in "lat,lng" format
         let pickupLocation = null;
         if (updates.pickup && typeof updates.pickup === "string") {
           const parts = updates.pickup.split(",");
@@ -145,10 +180,32 @@ module.exports = (io) => {
                 type: "Point",
                 coordinates: [lng, lat]
               };
+              console.log(`✅ Parsed pickupLocation from string: [${lng}, ${lat}]`);
             }
           }
         }
         updates.pickupLocation = pickupLocation;
+      }
+
+      // Handle dropoffLocation similarly
+      if (updates.dropoffLocation && updates.dropoffLocation.coordinates) {
+        console.log(`✅ Updating with autocomplete dropoffLocation`);
+      } else if (updates.dropoff !== undefined) {
+        let dropoffLocation = null;
+        if (updates.dropoff && typeof updates.dropoff === "string") {
+          const parts = updates.dropoff.split(",");
+          if (parts.length === 2) {
+            const lat = parseFloat(parts[0].trim());
+            const lng = parseFloat(parts[1].trim());
+            if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+              dropoffLocation = {
+                type: "Point",
+                coordinates: [lng, lat]
+              };
+            }
+          }
+        }
+        updates.dropoffLocation = dropoffLocation;
       }
 
       const result = await collections.ordersCol.findOneAndUpdate(
