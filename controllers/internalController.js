@@ -354,8 +354,15 @@ module.exports = (io) => {
 
       await collections.ordersCol.updateOne(
         { _id },
-        { $set: { broadcast_at: addisTimeIso } }
+        { $set: { broadcast_at: addisTimeIso, broadcast_driver_ids: resolvedDriverIds, broadcast_expired: false } }
       );
+
+      // Emit order_broadcast event to admin_room for map visualization
+      io.to("admin_room").emit("order_broadcast", {
+        order_id: delivery_id,
+        driver_ids: resolvedDriverIds,
+        broadcast_at: addisTimeIso
+      });
 
       const response = await axios.post(
         `${PYTHON_BACKEND_URL}/api/internal/notify_nearby_drivers`,
