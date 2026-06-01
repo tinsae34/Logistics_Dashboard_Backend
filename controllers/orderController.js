@@ -13,7 +13,8 @@ module.exports = (io) => {
         receiver_phone, full_address, quantity, item_description,
         payment_from_sender_or_receiver, delivery_type, price,
         pickupLocation: pickupLocationFromClient,
-        dropoffLocation: dropoffLocationFromClient
+        dropoffLocation: dropoffLocationFromClient,
+        latitude, longitude, dropoff_latitude, dropoff_longitude // Mini app format
       } = req.body;
 
       const { timestamp, createdAt } = getAddisTime();
@@ -23,12 +24,26 @@ module.exports = (io) => {
       let pickupLng = null;
       let pickupLat = null;
 
-      // First, try to use the pickupLocation from the autocomplete
+      // First, try to use the pickupLocation from the autocomplete (dashboard)
       if (pickupLocationFromClient && pickupLocationFromClient.coordinates) {
         pickupLocation = pickupLocationFromClient;
         pickupLng = pickupLocationFromClient.coordinates[0];
         pickupLat = pickupLocationFromClient.coordinates[1];
         console.log(`✅ Using autocomplete coordinates: [${pickupLng}, ${pickupLat}]`);
+      }
+      // Second, try mini app format (latitude, longitude fields)
+      else if (latitude != null && longitude != null) {
+        const lat = parseFloat(latitude);
+        const lng = parseFloat(longitude);
+        if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+          pickupLng = lng;
+          pickupLat = lat;
+          pickupLocation = {
+            type: "Point",
+            coordinates: [lng, lat]
+          };
+          console.log(`✅ Using mini app coordinates: [${pickupLng}, ${pickupLat}]`);
+        }
       }
       // Fallback: parse from pickup string if it's in "lat,lng" format
       else if (pickup && typeof pickup === "string") {
@@ -52,6 +67,16 @@ module.exports = (io) => {
       let dropoffLocation = null;
       if (dropoffLocationFromClient && dropoffLocationFromClient.coordinates) {
         dropoffLocation = dropoffLocationFromClient;
+      } else if (dropoff_latitude != null && dropoff_longitude != null) {
+        const lat = parseFloat(dropoff_latitude);
+        const lng = parseFloat(dropoff_longitude);
+        if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+          dropoffLocation = {
+            type: "Point",
+            coordinates: [lng, lat]
+          };
+          console.log(`✅ Using mini app dropoff coordinates: [${lng}, ${lat}]`);
+        }
       } else if (dropoff && typeof dropoff === "string") {
         const parts = dropoff.split(",");
         if (parts.length === 2) {
