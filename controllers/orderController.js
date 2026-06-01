@@ -510,6 +510,7 @@ module.exports = (io) => {
         .find({}, {
           projection: {
             username: 1, user_name: 1, source: 1, pickup: 1, dropoff: 1,
+            pickupLocation: 1, dropoffLocation: 1, // Include location coordinates
             sender_phone: 1, receiver_phone: 1, full_address: 1, quantity: 1,
             item_description: 1, status: 1, payment_from_sender_or_receiver: 1,
             delivery_type: 1, assigned_driver_id: 1, assigned_driver_name: 1,
