@@ -7,6 +7,7 @@ const {
   broadcastUpdate,
   emitStatusUpdate,
 } = require("../utils/helpers");
+const SocketBatcher = require("../utils/socketBatcher");
 
 const PYTHON_BACKEND_URL = (
   process.env.PYTHON_BACKEND_URL ||
@@ -14,6 +15,12 @@ const PYTHON_BACKEND_URL = (
 ).replace(/\/+$/, "");
 
 function registerSocketHandlers(io) {
+  // ✅ Initialize socket batcher for optimized message delivery
+  const batcher = new SocketBatcher(io);
+
+  // Graceful shutdown - flush all batches
+  process.on('SIGTERM', () => batcher.stop());
+  process.on('SIGINT', () => batcher.stop());
   // =========================================================
   // CONNECTION SECURITY AUTHENTICATION MIDDLEWARE
   // =========================================================
@@ -302,8 +309,8 @@ function registerSocketHandlers(io) {
         ).catch(e => console.error("❌ Mongo write drop:", e));
       }
 
-      // Explicit payload matching structural keys in Front1
-      io.to("admin_room").emit("driver_status_updated", {
+      // ✅ Use batcher for driver status (deduplicates & delays 0.5s)
+      batcher.batchDriverStatus({
         driver_id: String(driverId),
         driverId: String(driverId),
         is_online: true,
@@ -336,7 +343,8 @@ function registerSocketHandlers(io) {
         ).catch(() => { });
       }
 
-      io.to("admin_room").emit("driver_status_updated", {
+      // ✅ Use batcher for driver status
+      batcher.batchDriverStatus({
         driver_id: String(driverId),
         driverId: String(driverId),
         is_online: false,
@@ -361,7 +369,8 @@ function registerSocketHandlers(io) {
         }
       }
 
-      io.to("admin_room").emit("driver_status_updated", {
+      // ✅ Use batcher for heartbeat updates
+      batcher.batchDriverStatus({
         driver_id: String(driverId),
         driverId: String(driverId),
         is_online: true,
@@ -369,6 +378,37 @@ function registerSocketHandlers(io) {
         last_seen: now.toISOString(),
         last_heartbeat: now.toISOString()
       });
+    });
+
+    // =========================================================
+    // DRIVER LOCATION UPDATES (BATCHED)
+    // =========================================================
+    socket.on("driver_location_update", async ({ driver_id, latitude, longitude, speed, heading }) => {
+      if (!driver_id || latitude == null || longitude == null) return;
+
+      // ✅ Batch location updates (sent every 2 seconds)
+      batcher.batchDriverLocation({
+        driver_id: String(driver_id),
+        latitude: parseFloat(latitude),
+        longitude: parseFloat(longitude),
+        speed: speed != null ? parseFloat(speed) : null,
+        heading: heading != null ? parseFloat(heading) : null
+      });
+
+      // Update database async (don't block)
+      const _id = safeObjectId(driver_id);
+      if (_id) {
+        collections.driversCol.updateOne(
+          { _id },
+          {
+            $set: {
+              latitude: parseFloat(latitude),
+              longitude: parseFloat(longitude),
+              last_location_update: new Date()
+            }
+          }
+        ).catch(e => console.error("❌ Location update failed:", e));
+      }
     });
 
     socket.on("disconnect", async () => {
@@ -407,8 +447,8 @@ function registerSocketHandlers(io) {
             }
           );
 
-          // Emit status update to dashboard
-          io.to("admin_room").emit("driver_status_updated", {
+          // ✅ Use batcher for disconnect status updates
+          batcher.batchDriverStatus({
             driver_id: driverId,
             driverId: driverId,
             is_online: false,

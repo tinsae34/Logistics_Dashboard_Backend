@@ -3,6 +3,8 @@ const http = require("http");
 const { Server } = require("socket.io");
 const cors = require("cors");
 const helmet = require("helmet");
+const compression = require("compression");
+const responseTime = require("response-time");
 const { apiLimiter } = require("./middleware/rateLimitMiddleware");
 const { errorHandler } = require("./middleware/errorMiddleware");
 
@@ -11,13 +13,36 @@ require("dotenv").config();
 const app = express();
 app.set("trust proxy", 1); // Trust the first proxy (e.g. Railway, Heroku, Nginx)
 
+// ✅ Security headers
 app.use(helmet({
   crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" } // Required for Google OAuth popup
 }));
+
+// ✅ CORS configuration
 app.use(cors({
-    origin: "https://front1-production-a03b.up.railway.app", // No trailing slash
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    credentials: true
+  origin: "https://front1-production-a03b.up.railway.app", // No trailing slash
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  credentials: true
+}));
+
+// ✅ Response time tracking
+app.use(responseTime((req, res, time) => {
+  if (time > 1000) {
+    console.log(`⚠️ SLOW REQUEST: ${req.method} ${req.path} - ${time.toFixed(2)}ms`);
+  }
+}));
+
+// ✅ Compression middleware - Reduces response size by 60-80%
+app.use(compression({
+  level: 6, // Balance between speed and compression
+  threshold: 1024, // Only compress responses > 1KB
+  filter: (req, res) => {
+    // Don't compress if client doesn't support it
+    if (req.headers['x-no-compression']) {
+      return false;
+    }
+    return compression.filter(req, res);
+  }
 }));
 
 app.use(express.json());
