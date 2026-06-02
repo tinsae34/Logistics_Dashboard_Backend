@@ -14,11 +14,11 @@ class SocketBatcher {
         // Batching configuration - optimized for call center operations
         this.config = {
             driverLocation: {
-                interval: 2000,        // 2 seconds - perfect for tracking
+                interval: 250,         // 0.25 seconds - near real-time (4 updates/sec)
                 maxBatchSize: 100      // Prevent memory issues
             },
             driverStatus: {
-                interval: 500,         // 0.5 seconds - feels instant
+                interval: 250,         // 0.25 seconds - near real-time
                 maxBatchSize: 50
             }
         };
@@ -110,17 +110,17 @@ class SocketBatcher {
      * Start batch processing timers
      */
     startBatchProcessors() {
-        // Location batch processor - every 2 seconds
+        // Location batch processor - every 0.25 seconds (real-time mode)
         this.timers.driverLocation = setInterval(() => {
             this.flushDriverLocations();
         }, this.config.driverLocation.interval);
 
-        // Status batch processor - every 0.5 seconds
+        // Status batch processor - every 0.25 seconds
         this.timers.driverStatus = setInterval(() => {
             this.flushDriverStatus();
         }, this.config.driverStatus.interval);
 
-        console.log('✅ Socket batching initialized (Location: 2s, Status: 0.5s)');
+        console.log('✅ Socket batching initialized (Location: 0.25s, Status: 0.25s - Real-time mode)');
     }
 
     /**
