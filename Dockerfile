@@ -7,7 +7,8 @@ WORKDIR /app
 # Install dependencies
 FROM base AS deps
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev
+# Temporary: Use npm install instead of npm ci to handle new packages
+RUN npm install --omit=dev
 
 # Final runtime image
 FROM base AS runner
