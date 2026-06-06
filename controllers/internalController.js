@@ -182,13 +182,25 @@ module.exports = (io) => {
       const redis = getPubClient();
       if (redis) {
         try {
+          // Store location in geospatial index
           await redis.geoAdd("driver_locations_geo", {
             longitude: parseFloat(longitude),
             latitude: parseFloat(latitude),
             member: String(driver_id)
           });
+
+          // Also store detailed location data in separate key for Mini App access
+          const locationData = {
+            latitude: parseFloat(latitude),
+            longitude: parseFloat(longitude),
+            speed: speed != null ? parseFloat(speed) : 0,
+            heading: heading != null ? parseFloat(heading) : 0,
+            accuracy: accuracy != null ? parseFloat(accuracy) : null,
+            timestamp: ts
+          };
+          await redis.setEx(`driver_location:${driver_id}`, 300, JSON.stringify(locationData)); // 5 min TTL
         } catch (redisErr) {
-          console.error("❌ Redis GEOADD failed:", redisErr.message);
+          console.error("❌ Redis location storage failed:", redisErr.message);
         }
       }
 
@@ -207,6 +219,95 @@ module.exports = (io) => {
     } catch (err) {
       console.error("driverLocation error:", err);
       res.status(500).json({ error: "Failed" });
+    }
+  };
+
+  // Get driver location (for Mini App tracking)
+  const getDriverLocation = async (req, res) => {
+    try {
+      const { driverId } = req.params;
+
+      const driver = await collections.driversCol.findOne(
+        { _id: safeObjectId(driverId) },
+        { projection: { name: 1, phone: 1, last_location_update: 1, latitude: 1, longitude: 1, speed: 1 } }
+      );
+
+      if (!driver) {
+        return res.status(404).json({ error: 'Driver not found' });
+      }
+
+      // Try to get fresh location from Redis first
+      const redis = getPubClient();
+      let location = null;
+
+      if (redis) {
+        try {
+          const locationData = await redis.get(`driver_location:${driverId}`);
+          if (locationData) {
+            location = JSON.parse(locationData);
+          }
+        } catch (redisErr) {
+          console.error("Redis get location error:", redisErr.message);
+        }
+      }
+
+      // Fallback to MongoDB location if Redis doesn't have it
+      if (!location && driver.latitude && driver.longitude) {
+        location = {
+          latitude: driver.latitude,
+          longitude: driver.longitude,
+          timestamp: driver.last_location_update?.toISOString() || new Date().toISOString(),
+          speed: driver.speed || 0
+        };
+      }
+
+      res.json({
+        name: driver.name,
+        phone: driver.phone,
+        location: location
+      });
+    } catch (error) {
+      console.error('Get driver location error:', error);
+      res.status(500).json({ error: 'Failed to get driver location' });
+    }
+  };
+
+  // Get all online drivers with locations (for Mini App order placement map)
+  const getOnlineDrivers = async (req, res) => {
+    try {
+      // Find all online drivers with location data
+      const onlineDrivers = await collections.driversCol.find(
+        {
+          is_online: true,
+          latitude: { $exists: true, $ne: null },
+          longitude: { $exists: true, $ne: null }
+        },
+        {
+          projection: {
+            _id: 1,
+            name: 1,
+            latitude: 1,
+            longitude: 1,
+            speed: 1,
+            last_location_update: 1
+          }
+        }
+      ).toArray();
+
+      // Format driver data
+      const drivers = onlineDrivers.map(driver => ({
+        id: driver._id.toString(),
+        name: driver.name,
+        latitude: driver.latitude,
+        longitude: driver.longitude,
+        speed: driver.speed || 0,
+        last_update: driver.last_location_update
+      }));
+
+      res.json({ drivers, count: drivers.length });
+    } catch (error) {
+      console.error('Get online drivers error:', error);
+      res.status(500).json({ error: 'Failed to get online drivers', drivers: [] });
     }
   };
 
@@ -450,7 +551,7 @@ module.exports = (io) => {
   };
 
   return {
-    statusSync, driverStatusSync, driverLocation,
+    statusSync, driverStatusSync, driverLocation, getDriverLocation, getOnlineDrivers,
     newOrderSync, notifyDriverApp, syncAvailability, updateAvailability,
     broadcastToAllDrivers, broadcastNearbyDrivers,
   };
