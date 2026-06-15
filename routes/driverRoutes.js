@@ -72,8 +72,82 @@ module.exports = (io) => {
     }
   };
 
+  // Driver status POST handler - updates driver online/offline status
+  const postStatusHandler = async (req, res) => {
+    try {
+      const { collections } = require("../config/db");
+      const { safeObjectId } = require("../utils/helpers");
+      const _id = safeObjectId(req.params.id);
+      if (!_id) return res.status(400).json({ error: "Invalid driver ID" });
+
+      const { is_online } = req.body;
+      if (is_online === undefined) {
+        return res.status(400).json({ error: "is_online field is required" });
+      }
+
+      const now = new Date();
+      const updateFields = {
+        is_online: !!is_online,
+        last_seen: now
+      };
+
+      if (is_online) {
+        updateFields.last_heartbeat = now;
+      }
+
+      // Update MongoDB
+      await collections.driversCol.updateOne(
+        { _id },
+        { $set: updateFields }
+      );
+
+      // Update Redis
+      const redis = require("../config/redis").getPubClient();
+      if (redis) {
+        try {
+          if (is_online) {
+            await redis.set(`driver_presence:${req.params.id}`, "online", { EX: 45 });
+            await redis.set(`driver_heartbeat:${req.params.id}`, now.toISOString(), { EX: 86400 });
+          } else {
+            await redis.del(`driver_presence:${req.params.id}`);
+            await redis.del(`driver_heartbeat:${req.params.id}`);
+          }
+        } catch (redisErr) {
+          console.error("❌ Redis status update failed:", redisErr.message);
+        }
+      }
+
+      // Emit socket event to dashboard
+      const SocketBatcher = require("../utils/socketBatcher");
+      if (io && io.batcher) {
+        io.batcher.batchDriverStatus({
+          driver_id: req.params.id,
+          driverId: req.params.id,
+          is_online: !!is_online,
+          status: is_online ? "online" : "offline",
+          last_seen: now.toISOString(),
+          last_heartbeat: is_online ? now.toISOString() : updateFields.last_heartbeat
+        });
+      }
+
+      console.log(`📡 Driver ${req.params.id} status updated: ${is_online ? "ONLINE" : "OFFLINE"}`);
+
+      res.json({
+        success: true,
+        is_online: !!is_online,
+        last_seen: now,
+        last_heartbeat: is_online ? now : updateFields.last_heartbeat
+      });
+    } catch (err) {
+      console.error("❌ POST status handler error:", err);
+      res.status(500).json({ error: err.message });
+    }
+  };
+
   router.get("/api/driver/:id/status", authenticateEither, getStatusHandler);
   router.get("/api/drivers/:id/status", authenticateEither, getStatusHandler);
+  router.post("/api/driver/:id/status", authenticateDriver, postStatusHandler);
+  router.post("/api/drivers/:id/status", authenticateDriver, postStatusHandler);
 
   // Driver-only routes
   router.get("/api/drivers/wallet/balance/:id", authenticateDriver, ctrl.walletBalance);

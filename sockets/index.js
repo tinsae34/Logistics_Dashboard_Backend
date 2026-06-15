@@ -18,6 +18,9 @@ function registerSocketHandlers(io) {
   // ✅ Initialize socket batcher for optimized message delivery
   const batcher = new SocketBatcher(io);
 
+  // Attach batcher to io object so routes can access it
+  io.batcher = batcher;
+
   // Graceful shutdown - flush all batches
   process.on('SIGTERM', () => batcher.stop());
   process.on('SIGINT', () => batcher.stop());
