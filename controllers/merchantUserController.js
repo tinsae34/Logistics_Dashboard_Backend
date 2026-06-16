@@ -195,3 +195,72 @@ exports.getUserAnalytics = async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 };
+
+// ── POST /api/merchant-users/migrate-from-orders ─────────────────────────────
+exports.migrateFromOrders = async (req, res) => {
+  try {
+    const { ordersCol, merchantUsersCol } = collections;
+
+    const orders = await ordersCol.find({ sender_phone: { $exists: true, $ne: null, $ne: "" } }).toArray();
+
+    const userMap = new Map();
+    for (const order of orders) {
+      const phone = order.sender_phone.trim();
+      if (!phone) continue;
+
+      const name = order.username || order.user_name || order.sender_name || "Mini App User";
+      const createdAt = order.createdAt || order.timestamp || new Date();
+
+      if (!userMap.has(phone)) {
+        userMap.set(phone, {
+          name,
+          phone,
+          created_at: new Date(createdAt),
+        });
+      } else {
+        const existing = userMap.get(phone);
+        if (existing.name === "Mini App User" && name !== "Mini App User") {
+          existing.name = name;
+        }
+        const currentOrderDate = new Date(createdAt);
+        if (currentOrderDate < existing.created_at) {
+          existing.created_at = currentOrderDate;
+        }
+      }
+    }
+
+    let insertedCount = 0;
+    let skippedCount = 0;
+
+    for (const [phone, userInfo] of userMap.entries()) {
+      const existingUser = await merchantUsersCol.findOne({ phone });
+
+      if (existingUser) {
+        skippedCount++;
+        continue;
+      }
+
+      const merchantUser = {
+        merchant_id: generateMerchantId(),
+        name: userInfo.name.trim(),
+        phone: userInfo.phone,
+        role: "sender",
+        created_at: userInfo.created_at,
+        created_by: req.user?.email || "hr_migration",
+      };
+
+      await merchantUsersCol.insertOne(merchantUser);
+      insertedCount++;
+    }
+
+    res.json({
+      success: true,
+      message: `Migration completed. Migrated ${insertedCount} new users, skipped ${skippedCount} existing users.`,
+      migrated: insertedCount,
+      skipped: skippedCount,
+    });
+  } catch (err) {
+    console.error("migrateFromOrders error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};

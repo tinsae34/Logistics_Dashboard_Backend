@@ -12,5 +12,6 @@ router.post("/api/merchant-users", ...hrOrAdmin, ctrl.createUser);
 router.put("/api/merchant-users/:id", ...hrOrAdmin, ctrl.updateUser);
 router.delete("/api/merchant-users/:id", ...hrOrAdmin, ctrl.deleteUser);
 router.get("/api/merchant-users/:id/analytics", ...hrOrAdmin, ctrl.getUserAnalytics);
+router.post("/api/merchant-users/migrate-from-orders", ...hrOrAdmin, ctrl.migrateFromOrders);
 
 module.exports = router;
