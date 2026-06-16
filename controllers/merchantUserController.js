@@ -201,7 +201,10 @@ exports.migrateFromOrders = async (req, res) => {
   try {
     const { ordersCol, merchantUsersCol } = collections;
 
-    const orders = await ordersCol.find({ sender_phone: { $exists: true, $ne: null, $ne: "" } }).toArray();
+    const orders = await ordersCol.find({ 
+      sender_phone: { $exists: true, $ne: null, $ne: "" },
+      source: { $in: ["mini_app", "mini-app"] }
+    }).toArray();
 
     const userMap = new Map();
     for (const order of orders) {

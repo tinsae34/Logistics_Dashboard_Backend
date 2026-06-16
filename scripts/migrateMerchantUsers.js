@@ -13,8 +13,11 @@ async function run() {
     await initDb();
     const { ordersCol, merchantUsersCol } = collections;
 
-    console.log("📡 Extracting user information from the orders collection...");
-    const orders = await ordersCol.find({ sender_phone: { $exists: true, $ne: null, $ne: "" } }).toArray();
+    console.log("📡 Extracting mini app user information from the orders collection...");
+    const orders = await ordersCol.find({ 
+      sender_phone: { $exists: true, $ne: null, $ne: "" },
+      source: { $in: ["mini_app", "mini-app"] }
+    }).toArray();
     console.log(`📋 Found ${orders.length} total orders.`);
 
     const userMap = new Map();
