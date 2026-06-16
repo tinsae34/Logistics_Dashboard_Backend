@@ -201,45 +201,102 @@ exports.migrateFromOrders = async (req, res) => {
   try {
     const { ordersCol, merchantUsersCol } = collections;
 
-    const orders = await ordersCol.find({ 
-      sender_phone: { $exists: true, $ne: null, $ne: "" },
-      source: { $in: ["mini_app", "mini-app"] }
+    // Migrate from ALL orders (not just mini_app)
+    const orders = await ordersCol.find({
+      $or: [
+        { sender_phone: { $exists: true, $ne: null, $ne: "" } },
+        { receiver_phone: { $exists: true, $ne: null, $ne: "" } }
+      ]
     }).toArray();
 
     const userMap = new Map();
+
+    // Process both senders and receivers
     for (const order of orders) {
-      const phone = order.sender_phone.trim();
-      if (!phone) continue;
+      // Process sender
+      if (order.sender_phone && order.sender_phone.trim()) {
+        const phone = order.sender_phone.trim();
+        const name = order.username || order.user_name || order.sender_name || "Unknown User";
+        const createdAt = order.createdAt || order.timestamp || new Date();
 
-      const name = order.username || order.user_name || order.sender_name || "Mini App User";
-      const createdAt = order.createdAt || order.timestamp || new Date();
-
-      if (!userMap.has(phone)) {
-        userMap.set(phone, {
-          name,
-          phone,
-          created_at: new Date(createdAt),
-        });
-      } else {
-        const existing = userMap.get(phone);
-        if (existing.name === "Mini App User" && name !== "Mini App User") {
-          existing.name = name;
+        if (!userMap.has(phone)) {
+          userMap.set(phone, {
+            name,
+            phone,
+            role: "sender",
+            created_at: new Date(createdAt),
+          });
+        } else {
+          const existing = userMap.get(phone);
+          if (existing.name === "Unknown User" && name !== "Unknown User") {
+            existing.name = name;
+          }
+          const currentOrderDate = new Date(createdAt);
+          if (currentOrderDate < existing.created_at) {
+            existing.created_at = currentOrderDate;
+          }
+          // Upgrade role if user is also a receiver
+          if (existing.role === "sender") {
+            existing.role = "sender";
+          }
         }
-        const currentOrderDate = new Date(createdAt);
-        if (currentOrderDate < existing.created_at) {
-          existing.created_at = currentOrderDate;
+      }
+
+      // Process receiver
+      if (order.receiver_phone && order.receiver_phone.trim()) {
+        const phone = order.receiver_phone.trim();
+        const name = order.receiver_name || "Unknown User";
+        const createdAt = order.createdAt || order.timestamp || new Date();
+
+        if (!userMap.has(phone)) {
+          userMap.set(phone, {
+            name,
+            phone,
+            role: "receiver",
+            created_at: new Date(createdAt),
+          });
+        } else {
+          const existing = userMap.get(phone);
+          if (existing.name === "Unknown User" && name !== "Unknown User") {
+            existing.name = name;
+          }
+          const currentOrderDate = new Date(createdAt);
+          if (currentOrderDate < existing.created_at) {
+            existing.created_at = currentOrderDate;
+          }
+          // Upgrade to "both" if user is both sender and receiver
+          if (existing.role === "sender") {
+            existing.role = "both";
+          }
         }
       }
     }
 
     let insertedCount = 0;
+    let updatedCount = 0;
     let skippedCount = 0;
 
     for (const [phone, userInfo] of userMap.entries()) {
+      // Check for special users that should be call-center
+      const normalizedName = userInfo.name.toLowerCase().trim();
+      const isCallCenter = normalizedName.includes("arsema") ||
+        normalizedName.includes("eyu degu") ||
+        normalizedName === "arsema" ||
+        normalizedName === "eyu degu";
+
       const existingUser = await merchantUsersCol.findOne({ phone });
 
       if (existingUser) {
-        skippedCount++;
+        // Update existing user if they should be call-center
+        if (isCallCenter && existingUser.role !== "call-center") {
+          await merchantUsersCol.updateOne(
+            { _id: existingUser._id },
+            { $set: { role: "call-center", updated_at: new Date() } }
+          );
+          updatedCount++;
+        } else {
+          skippedCount++;
+        }
         continue;
       }
 
@@ -247,7 +304,7 @@ exports.migrateFromOrders = async (req, res) => {
         merchant_id: generateMerchantId(),
         name: userInfo.name.trim(),
         phone: userInfo.phone,
-        role: "sender",
+        role: isCallCenter ? "call-center" : userInfo.role,
         created_at: userInfo.created_at,
         created_by: req.user?.email || "hr_migration",
       };
@@ -258,8 +315,9 @@ exports.migrateFromOrders = async (req, res) => {
 
     res.json({
       success: true,
-      message: `Migration completed. Migrated ${insertedCount} new users, skipped ${skippedCount} existing users.`,
+      message: `Migration completed. Migrated ${insertedCount} new users, updated ${updatedCount} to call-center, skipped ${skippedCount} existing users.`,
       migrated: insertedCount,
+      updated: updatedCount,
       skipped: skippedCount,
     });
   } catch (err) {

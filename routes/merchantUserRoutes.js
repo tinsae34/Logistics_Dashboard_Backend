@@ -4,8 +4,8 @@ const { authenticate, authorize } = require("../middleware/authMiddleware");
 
 const router = Router();
 
-// All routes require authentication + HR or admin role
-const hrOrAdmin = [authenticate, authorize(["hr", "admin"])];
+// All routes require authentication + HR, call-center, or admin role
+const hrOrAdmin = [authenticate, authorize(["hr", "admin", "call-center"])];
 
 router.get("/api/merchant-users", ...hrOrAdmin, ctrl.listUsers);
 router.post("/api/merchant-users", ...hrOrAdmin, ctrl.createUser);

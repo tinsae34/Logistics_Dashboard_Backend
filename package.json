@@ -3,7 +3,10 @@
   "version": "1.0.0",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "migration:status": "node scripts/checkMigrationStatus.js",
+    "migration:run": "node scripts/migrateMerchantUsers.js",
+    "migration:assign-callcenter": "node scripts/assignCallCenterRole.js"
   },
   "dependencies": {
     "@socket.io/redis-adapter": "^8.3.0",
