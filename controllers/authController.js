@@ -6,7 +6,7 @@ const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 exports.googleLogin = async (req, res) => {
   try {
-    const { credential } = req.body;
+    const { credential, role } = req.body;
     const ticket = await client.verifyIdToken({
       idToken: credential,
       audience: process.env.GOOGLE_CLIENT_ID,
@@ -23,13 +23,21 @@ exports.googleLogin = async (req, res) => {
         googleId,
         name,
         picture,
-        role: "call-center", // Default role for new users
+        role: role || "call-center",
         createdAt: new Date(),
       };
       const result = await usersCol.insertOne(user);
       user._id = result.insertedId;
     } else {
-      await usersCol.updateOne({ _id: user._id }, { $set: { lastLogin: new Date() } });
+      const updateData = { lastLogin: new Date() };
+      if (role) {
+        const validRoles = ["call-center", "admin", "hr"];
+        if (validRoles.includes(role)) {
+          updateData.role = role;
+          user.role = role;
+        }
+      }
+      await usersCol.updateOne({ _id: user._id }, { $set: updateData });
     }
 
     const token = jwt.sign(
@@ -69,8 +77,11 @@ exports.traditionalLogin = async (req, res) => {
       if (!isMatch) return res.status(401).json({ error: "Invalid credentials" });
       
       if (role && role !== user.role) {
-        await usersCol.updateOne({ _id: user._id }, { $set: { role } });
-        user.role = role;
+        const validRoles = ["call-center", "admin", "hr"];
+        if (validRoles.includes(role)) {
+          await usersCol.updateOne({ _id: user._id }, { $set: { role } });
+          user.role = role;
+        }
       }
     }
 

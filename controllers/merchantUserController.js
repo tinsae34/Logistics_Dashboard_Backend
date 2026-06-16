@@ -1,0 +1,197 @@
+const { collections } = require("../config/db");
+const { ObjectId } = require("mongodb");
+
+// ── helpers ─────────────────────────────────────────────────────────────────
+
+function safeOid(id) {
+  try { return ObjectId.isValid(id) ? new ObjectId(id) : null; } catch { return null; }
+}
+
+function cleanUser(doc) {
+  if (!doc) return null;
+  return { ...doc, _id: String(doc._id) };
+}
+
+function generateMerchantId() {
+  const prefix = "MC";
+  const rand = Math.random().toString(36).substring(2, 7).toUpperCase();
+  return `${prefix}-${rand}`;
+}
+
+// ── GET /api/merchant-users ──────────────────────────────────────────────────
+exports.listUsers = async (req, res) => {
+  try {
+    const { merchantUsersCol } = collections;
+    const { search, role, page = 1, limit = 50 } = req.query;
+
+    const filter = {};
+    if (role && role !== "all") filter.role = role;
+    if (search) {
+      const re = { $regex: search, $options: "i" };
+      filter.$or = [{ name: re }, { phone: re }, { merchant_id: re }];
+    }
+
+    const skip = (Number(page) - 1) * Number(limit);
+    const [users, total] = await Promise.all([
+      merchantUsersCol.find(filter).sort({ created_at: -1 }).skip(skip).limit(Number(limit)).toArray(),
+      merchantUsersCol.countDocuments(filter),
+    ]);
+
+    res.json({ success: true, users: users.map(cleanUser), total, page: Number(page) });
+  } catch (err) {
+    console.error("listUsers error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+// ── POST /api/merchant-users ─────────────────────────────────────────────────
+exports.createUser = async (req, res) => {
+  try {
+    const { merchantUsersCol } = collections;
+    const { name, phone, role, merchant_id } = req.body;
+
+    if (!name || !phone || !role) {
+      return res.status(400).json({ success: false, error: "name, phone and role are required" });
+    }
+
+    const existing = await merchantUsersCol.findOne({ phone });
+    if (existing) {
+      return res.status(409).json({ success: false, error: "A user with this phone already exists" });
+    }
+
+    const doc = {
+      merchant_id: merchant_id || generateMerchantId(),
+      name: name.trim(),
+      phone: phone.trim(),
+      role, // "sender" | "receiver"
+      created_at: new Date(),
+      created_by: req.user?.email || "hr",
+    };
+
+    const result = await merchantUsersCol.insertOne(doc);
+    res.status(201).json({ success: true, user: cleanUser({ ...doc, _id: result.insertedId }) });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, error: "Phone number already registered" });
+    }
+    console.error("createUser error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+// ── PUT /api/merchant-users/:id ──────────────────────────────────────────────
+exports.updateUser = async (req, res) => {
+  try {
+    const { merchantUsersCol } = collections;
+    const _id = safeOid(req.params.id);
+    if (!_id) return res.status(400).json({ success: false, error: "Invalid user ID" });
+
+    const { name, phone, role, merchant_id } = req.body;
+    const $set = { updated_at: new Date() };
+    if (name) $set.name = name.trim();
+    if (phone) $set.phone = phone.trim();
+    if (role) $set.role = role;
+    if (merchant_id) $set.merchant_id = merchant_id;
+
+    const result = await merchantUsersCol.findOneAndUpdate(
+      { _id },
+      { $set },
+      { returnDocument: "after" }
+    );
+
+    if (!result) return res.status(404).json({ success: false, error: "User not found" });
+    res.json({ success: true, user: cleanUser(result) });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, error: "Phone number already in use" });
+    }
+    console.error("updateUser error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+// ── DELETE /api/merchant-users/:id ───────────────────────────────────────────
+exports.deleteUser = async (req, res) => {
+  try {
+    const { merchantUsersCol } = collections;
+    const _id = safeOid(req.params.id);
+    if (!_id) return res.status(400).json({ success: false, error: "Invalid user ID" });
+
+    const result = await merchantUsersCol.deleteOne({ _id });
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ success: false, error: "User not found" });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    console.error("deleteUser error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+// ── GET /api/merchant-users/:id/analytics ────────────────────────────────────
+exports.getUserAnalytics = async (req, res) => {
+  try {
+    const { merchantUsersCol, ordersCol } = collections;
+    const _id = safeOid(req.params.id);
+    if (!_id) return res.status(400).json({ success: false, error: "Invalid user ID" });
+
+    const user = await merchantUsersCol.findOne({ _id });
+    if (!user) return res.status(404).json({ success: false, error: "User not found" });
+
+    const phone = user.phone;
+
+    // Query orders as sender and receiver in parallel
+    const [asSender, asReceiver] = await Promise.all([
+      ordersCol.find({ sender_phone: { $regex: phone.replace(/^\+/, "\\+"), $options: "i" } })
+        .sort({ createdAt: -1 }).limit(200).toArray(),
+      ordersCol.find({ receiver_phone: { $regex: phone.replace(/^\+/, "\\+"), $options: "i" } })
+        .sort({ createdAt: -1 }).limit(200).toArray(),
+    ]);
+
+    // Build status breakdown across all orders
+    const allOrders = [...asSender, ...asReceiver];
+    const uniqueIds = new Set();
+    const uniqueOrders = allOrders.filter(o => {
+      const id = String(o._id);
+      if (uniqueIds.has(id)) return false;
+      uniqueIds.add(id);
+      return true;
+    });
+
+    const statusMap = {};
+    uniqueOrders.forEach(o => {
+      const s = o.status || "unknown";
+      statusMap[s] = (statusMap[s] || 0) + 1;
+    });
+
+    const serialize = (orders) =>
+      orders.map(o => ({
+        _id: String(o._id),
+        status: o.status,
+        pickup: o.pickup,
+        dropoff: o.dropoff,
+        price: o.price,
+        createdAt: o.createdAt || o.timestamp,
+        assigned_driver_id: o.assigned_driver_id || null,
+      }));
+
+    res.json({
+      success: true,
+      user: cleanUser(user),
+      stats: {
+        sent_count: asSender.length,
+        received_count: asReceiver.length,
+        total_count: uniqueOrders.length,
+        status_breakdown: statusMap,
+        delivered: statusMap["delivered"] || statusMap["successful"] || 0,
+        canceled: statusMap["canceled"] || 0,
+        pending: statusMap["pending"] || 0,
+      },
+      orders_as_sender: serialize(asSender),
+      orders_as_receiver: serialize(asReceiver),
+    });
+  } catch (err) {
+    console.error("getUserAnalytics error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+};

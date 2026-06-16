@@ -12,6 +12,7 @@ const collections = {
   driversCol: null,
   usersCol: null,
   loginLogsCol: null,
+  merchantUsersCol: null,  // HR-managed customer/merchant user directory
 };
 
 async function initDb() {
@@ -27,6 +28,7 @@ async function initDb() {
   collections.ordersCol = ordersDB.collection(ORDERS_COL);
   collections.usersCol = ordersDB.collection("users");
   collections.loginLogsCol = ordersDB.collection("login_logs");
+  collections.merchantUsersCol = ordersDB.collection("merchant_users");
 
   const driversDB = client.db(DRIVERS_DB);
   collections.driversCol = driversDB.collection(DRIVERS_COL);
@@ -38,6 +40,9 @@ async function initDb() {
   await collections.ordersCol.createIndex({ pickupLocation: "2dsphere" });
   await collections.driversCol.createIndex({ is_online: 1 });
   await collections.driversCol.createIndex({ location: "2dsphere" });
+  await collections.merchantUsersCol.createIndex({ phone: 1 }, { unique: true });
+  await collections.merchantUsersCol.createIndex({ merchant_id: 1 }, { sparse: true });
+  await collections.merchantUsersCol.createIndex({ role: 1 });
 
   console.log(" ✅ MongoDB connected (orders & drivers) — indexes ensured");
 }
