@@ -2,8 +2,10 @@ const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
 const { initDb, collections } = require("../config/db");
 
-function generateMerchantId() {
-  const prefix = "MC";
+function generateMerchantId(role) {
+  // Senders and "both" get MC- (Merchant Customer)
+  // Receivers get CU- (Customer)
+  const prefix = (role === "receiver") ? "CU" : "MC";
   const rand = Math.random().toString(36).substring(2, 7).toUpperCase();
   return `${prefix}-${rand}`;
 }
@@ -113,7 +115,7 @@ async function run() {
       }
 
       const merchantUser = {
-        merchant_id: generateMerchantId(),
+        merchant_id: generateMerchantId(isCallCenter ? "call-center" : userInfo.role),
         name: userInfo.name.trim(),
         phone: userInfo.phone,
         role: isCallCenter ? "call-center" : userInfo.role,

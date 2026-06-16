@@ -7,6 +7,8 @@
     "migration:status": "node scripts/checkMigrationStatus.js",
     "migration:run": "node scripts/migrateMerchantUsers.js",
     "migration:assign-callcenter": "node scripts/assignCallCenterRole.js",
+    "migration:update-ids": "node scripts/updateMerchantIds.js",
+    "migration:rename-callcenter": "node scripts/renameToCallCenter.js",
     "orders:add-ids": "node scripts/addOrderIds.js"
   },
   "dependencies": {

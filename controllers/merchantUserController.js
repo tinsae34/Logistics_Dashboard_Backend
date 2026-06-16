@@ -12,8 +12,10 @@ function cleanUser(doc) {
   return { ...doc, _id: String(doc._id) };
 }
 
-function generateMerchantId() {
-  const prefix = "MC";
+function generateMerchantId(role) {
+  // Senders and "both" get MC- (Merchant Customer)
+  // Receivers get CU- (Customer)
+  const prefix = (role === "receiver") ? "CU" : "MC";
   const rand = Math.random().toString(36).substring(2, 7).toUpperCase();
   return `${prefix}-${rand}`;
 }
@@ -46,15 +48,13 @@ exports.listUsers = async (req, res) => {
       total: await merchantUsersCol.countDocuments(),
       senders: 0,
       receivers: 0,
-      both: 0,
-      callCenter: 0
+      both: 0
     };
 
     roleCounts.forEach(({ _id, count }) => {
       if (_id === "sender") stats.senders = count;
       else if (_id === "receiver") stats.receivers = count;
       else if (_id === "both") stats.both = count;
-      else if (_id === "call-center") stats.callCenter = count;
     });
 
     res.json({
@@ -86,10 +86,10 @@ exports.createUser = async (req, res) => {
     }
 
     const doc = {
-      merchant_id: merchant_id || generateMerchantId(),
+      merchant_id: merchant_id || generateMerchantId(role),
       name: name.trim(),
       phone: phone.trim(),
-      role, // "sender" | "receiver"
+      role, // "sender" | "receiver" | "both" | "call-center"
       created_at: new Date(),
       created_by: req.user?.email || "hr",
     };
@@ -327,7 +327,7 @@ exports.migrateFromOrders = async (req, res) => {
       }
 
       const merchantUser = {
-        merchant_id: generateMerchantId(),
+        merchant_id: generateMerchantId(isCallCenter ? "call-center" : userInfo.role),
         name: userInfo.name.trim(),
         phone: userInfo.phone,
         role: isCallCenter ? "call-center" : userInfo.role,
