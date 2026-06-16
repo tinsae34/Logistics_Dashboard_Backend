@@ -4,6 +4,7 @@ const { collections } = require("../config/db");
 const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
 const { getAddisTime } = require("../utils/time");
 const { sendPushNotification } = require("../services/firebaseService");
+const { generateOrderId } = require("../utils/orderIdGenerator");
 
 module.exports = (io) => {
   const createDelivery = async (req, res) => {
@@ -92,6 +93,7 @@ module.exports = (io) => {
       }
 
       const newOrder = {
+        order_id: await generateOrderId(),
         username,
         user_name: username,
         source: source || "web",

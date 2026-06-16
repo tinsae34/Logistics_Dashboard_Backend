@@ -32,12 +32,38 @@ exports.listUsers = async (req, res) => {
     }
 
     const skip = (Number(page) - 1) * Number(limit);
-    const [users, total] = await Promise.all([
+    const [users, total, roleCounts] = await Promise.all([
       merchantUsersCol.find(filter).sort({ created_at: -1 }).skip(skip).limit(Number(limit)).toArray(),
       merchantUsersCol.countDocuments(filter),
+      // Get role counts for ALL users (not just filtered)
+      merchantUsersCol.aggregate([
+        { $group: { _id: "$role", count: { $sum: 1 } } }
+      ]).toArray()
     ]);
 
-    res.json({ success: true, users: users.map(cleanUser), total, page: Number(page) });
+    // Convert role counts to object
+    const stats = {
+      total: await merchantUsersCol.countDocuments(),
+      senders: 0,
+      receivers: 0,
+      both: 0,
+      callCenter: 0
+    };
+
+    roleCounts.forEach(({ _id, count }) => {
+      if (_id === "sender") stats.senders = count;
+      else if (_id === "receiver") stats.receivers = count;
+      else if (_id === "both") stats.both = count;
+      else if (_id === "call-center") stats.callCenter = count;
+    });
+
+    res.json({
+      success: true,
+      users: users.map(cleanUser),
+      total,
+      page: Number(page),
+      stats // Add stats to response
+    });
   } catch (err) {
     console.error("listUsers error:", err);
     res.status(500).json({ success: false, error: err.message });

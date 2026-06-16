@@ -6,7 +6,8 @@
     "start": "node server.js",
     "migration:status": "node scripts/checkMigrationStatus.js",
     "migration:run": "node scripts/migrateMerchantUsers.js",
-    "migration:assign-callcenter": "node scripts/assignCallCenterRole.js"
+    "migration:assign-callcenter": "node scripts/assignCallCenterRole.js",
+    "orders:add-ids": "node scripts/addOrderIds.js"
   },
   "dependencies": {
     "@socket.io/redis-adapter": "^8.3.0",
