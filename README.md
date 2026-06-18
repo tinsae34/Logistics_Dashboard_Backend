@@ -60,7 +60,7 @@ The backend follows a modular architecture:
    Setup & Installation
 1. Clone repository
    
-git clone https://github.com/your-org/tolo-backend.git
+git clone https://github.com/Tolo808/Dashboard_Backend.git
 cd tolo-backend
 
 3. Install dependencies
