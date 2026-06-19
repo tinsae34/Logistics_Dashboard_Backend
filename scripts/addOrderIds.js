@@ -5,6 +5,7 @@ const { initDb, collections } = require("../config/db");
 /**
  * Script to add order_id to existing orders
  * Format: TO-XXXX (minimized, sequential)
+ * Optimized for large datasets with batch processing
  */
 
 function generateOrderIdForSequence(sequence) {
@@ -19,55 +20,72 @@ async function run() {
 
         console.log("🔍 Checking orders without order_id...");
 
-        const ordersWithoutId = await ordersCol.find({
+        // Count orders without order_id (fast)
+        const countWithoutId = await ordersCol.countDocuments({
             order_id: { $exists: false }
-        }).sort({ createdAt: 1, timestamp: 1, _id: 1 }).toArray();
+        });
 
-        console.log(`📋 Found ${ordersWithoutId.length} orders without order_id`);
+        console.log(`📋 Found ${countWithoutId} orders without order_id`);
 
-        if (ordersWithoutId.length === 0) {
+        if (countWithoutId === 0) {
             console.log("✅ All orders already have order_id!");
             return;
         }
 
         // Check highest existing order_id
+        console.log("📊 Checking existing order IDs...");
         const existingOrders = await ordersCol.find({
             order_id: { $exists: true, $regex: "^TO-" }
         }).sort({ order_id: -1 }).limit(1).toArray();
 
-        let startSequence = 1;
+        let currentSequence = 1;
         if (existingOrders.length > 0) {
             const lastOrderId = existingOrders[0].order_id;
             const lastNumber = parseInt(lastOrderId.replace("TO-", ""), 10);
-            startSequence = lastNumber + 1;
-            console.log(`📊 Starting from sequence ${startSequence} (last: ${lastOrderId})`);
+            currentSequence = lastNumber + 1;
+            console.log(`📊 Starting from sequence ${currentSequence} (last: ${lastOrderId})`);
         }
 
-        console.log(`\n� Assigning sequential order IDs...`);
+        console.log(`\n🔄 Processing ${countWithoutId} orders in batches of 100...\n`);
 
         let totalUpdated = 0;
         let errors = 0;
+        const batchSize = 100;
 
-        // Assign sequential IDs
-        for (let i = 0; i < ordersWithoutId.length; i++) {
-            const order = ordersWithoutId[i];
-            const sequence = startSequence + i;
-            const orderId = generateOrderIdForSequence(sequence);
+        // Process in batches
+        while (true) {
+            // Get batch of orders without order_id
+            const batch = await ordersCol
+                .find({ order_id: { $exists: false } })
+                .sort({ createdAt: 1, timestamp: 1, _id: 1 })
+                .limit(batchSize)
+                .toArray();
 
-            try {
-                await ordersCol.updateOne(
-                    { _id: order._id },
-                    { $set: { order_id: orderId } }
-                );
-                totalUpdated++;
-
-                if ((i + 1) % 100 === 0 || i === ordersWithoutId.length - 1) {
-                    console.log(`   ✓ Updated ${i + 1}/${ordersWithoutId.length} orders`);
-                }
-            } catch (error) {
-                console.error(`   ❌ Failed to update order ${order._id}:`, error.message);
-                errors++;
+            if (batch.length === 0) {
+                break; // Done!
             }
+
+            // Update batch
+            for (const order of batch) {
+                const orderId = generateOrderIdForSequence(currentSequence);
+
+                try {
+                    await ordersCol.updateOne(
+                        { _id: order._id },
+                        { $set: { order_id: orderId } }
+                    );
+                    currentSequence++;
+                    totalUpdated++;
+                } catch (error) {
+                    console.error(`   ❌ Failed to update order ${order._id}:`, error.message);
+                    errors++;
+                    currentSequence++; // Skip this sequence to avoid duplicates
+                }
+            }
+
+            // Progress update
+            const progress = Math.round((totalUpdated / countWithoutId) * 100);
+            console.log(`   ✓ Updated ${totalUpdated}/${countWithoutId} orders (${progress}%)`);
         }
 
         console.log(`\n🎉 Migration completed!`);

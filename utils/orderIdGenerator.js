@@ -13,19 +13,30 @@ const { collections } = require("../config/db");
  */
 async function generateOrderId() {
     try {
-        // Find the highest order number ever
-        const lastOrder = await collections.ordersCol
-            .find({ order_id: { $regex: "^TO-" } })
-            .sort({ order_id: -1 })
-            .limit(1)
-            .toArray();
+        // Use aggregation to find the highest numeric order ID
+        const result = await collections.ordersCol.aggregate([
+            {
+                $match: { order_id: { $regex: "^TO-\\d+$" } }
+            },
+            {
+                $project: {
+                    numericId: {
+                        $toInt: { $substr: ["$order_id", 3, -1] }
+                    }
+                }
+            },
+            {
+                $sort: { numericId: -1 }
+            },
+            {
+                $limit: 1
+            }
+        ]).toArray();
 
         let nextNumber = 1;
 
-        if (lastOrder.length > 0) {
-            const lastOrderId = lastOrder[0].order_id;
-            const lastNumber = parseInt(lastOrderId.replace("TO-", ""), 10);
-            nextNumber = lastNumber + 1;
+        if (result.length > 0 && result[0].numericId) {
+            nextNumber = result[0].numericId + 1;
         }
 
         const sequenceNumber = String(nextNumber).padStart(4, "0");
