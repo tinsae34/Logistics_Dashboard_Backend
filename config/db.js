@@ -1,6 +1,6 @@
 const { MongoClient } = require("mongodb");
 
-const MONGO_URI = process.env.MONGO_URI;
+const MONGO_URI = "mongodb://mongo:oBVNFifLpSpPRhPGUkkubXTTSvDkmMJQ@gondola.proxy.rlwy.net:21344";
 const ORDERS_DB = process.env.ORDERS_DB || "tolo_delivery";
 const ORDERS_COL = process.env.ORDERS_COL || "deliveries";
 const DRIVERS_DB = process.env.DRIVERS_DB || "tolo_delivery";
@@ -37,6 +37,7 @@ async function initDb() {
   await collections.ordersCol.createIndex({ status: 1 });
   await collections.ordersCol.createIndex({ assigned_driver_id: 1 });
   await collections.ordersCol.createIndex({ createdAt: -1 });
+  await collections.ordersCol.createIndex({ sender_phone: 1 });
   await collections.ordersCol.createIndex({ pickupLocation: "2dsphere" });
   await collections.driversCol.createIndex({ is_online: 1 });
   await collections.driversCol.createIndex({ location: "2dsphere" });

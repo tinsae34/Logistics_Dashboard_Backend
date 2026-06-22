@@ -20,17 +20,134 @@ function generateMerchantId(role) {
   return `${prefix}-${rand}`;
 }
 
+function calculateMerchantMetrics(merchant, orders = []) {
+  if (!merchant) return null;
+  const now = new Date();
+  const threeMonthsAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000); // 90 days
+
+  // Filter completed/delivered orders
+  const completedOrders = orders.filter(
+    o => o.status === "successful" || o.status === "delivered"
+  );
+
+  const total_deliveries = completedOrders.length;
+  const total_revenue = completedOrders.reduce((sum, o) => sum + (Number(o.price) || 0), 0);
+
+  const lastDeliveryOrder = completedOrders[completedOrders.length - 1];
+  const last_delivery_date = lastDeliveryOrder
+    ? (lastDeliveryOrder.createdAt || lastDeliveryOrder.timestamp)
+    : null;
+
+  const firstCompletedOrder = completedOrders[0];
+  const activation_date = firstCompletedOrder
+    ? (firstCompletedOrder.createdAt || firstCompletedOrder.timestamp)
+    : null;
+
+  const lastOrder = orders[orders.length - 1];
+  const last_order_date = lastOrder
+    ? (lastOrder.createdAt || lastOrder.timestamp)
+    : null;
+
+  // Default to stored values
+  let status = merchant.merchant_status || "Not Contacted";
+  let type = merchant.merchant_type || "New Merchant";
+  let reactivation_date = merchant.reactivation_date || null;
+
+  const regDate = merchant.registration_date
+    ? new Date(merchant.registration_date)
+    : new Date(merchant.created_at || now);
+
+  if (orders.length > 0) {
+    const lastOrderDateObj = new Date(last_order_date);
+    if (lastOrderDateObj < threeMonthsAgo) {
+      status = "Dormant";
+    } else {
+      // Find reactivation events
+      let hasReactivation = false;
+      let lastReactivationTime = null;
+
+      for (let i = 0; i < orders.length; i++) {
+        const currentOrderDate = new Date(orders[i].createdAt || orders[i].timestamp);
+        const prevDate = i === 0 ? regDate : new Date(orders[i - 1].createdAt || orders[i - 1].timestamp);
+
+        const gapMs = currentOrderDate.getTime() - prevDate.getTime();
+        const gapDays = gapMs / (1000 * 60 * 60 * 24);
+
+        if (gapDays >= 90) {
+          hasReactivation = true;
+          lastReactivationTime = currentOrderDate;
+        }
+      }
+
+      if (hasReactivation) {
+        reactivation_date = lastReactivationTime;
+        const lastOrderDateObj = new Date(lastOrder.createdAt || lastOrder.timestamp);
+        if (lastOrderDateObj.getTime() === lastReactivationTime.getTime()) {
+          status = "Reactivated (First Order Completed)";
+          type = "Reactivated Merchant";
+        } else {
+          status = "Active";
+          type = "Reactivated Merchant";
+        }
+      } else {
+        if (orders.length === 1) {
+          status = "Activated";
+        } else {
+          status = "Active";
+        }
+
+        if (regDate < threeMonthsAgo) {
+          type = "Historical Merchant";
+        } else {
+          type = "New Merchant";
+        }
+      }
+    }
+  } else {
+    // No orders
+    if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
+      status = "Not Contacted";
+    }
+    if (regDate < threeMonthsAgo) {
+      type = "Historical Merchant";
+    } else {
+      type = "New Merchant";
+    }
+  }
+
+  return {
+    ...merchant,
+    _id: String(merchant._id),
+    merchant_status: status,
+    merchant_type: type,
+    registration_date: merchant.registration_date || merchant.created_at || null,
+    reactivation_date,
+    activation_date,
+    total_deliveries,
+    total_revenue,
+    last_delivery_date,
+  };
+}
+
 // ── GET /api/merchant-users ──────────────────────────────────────────────────
 exports.listUsers = async (req, res) => {
   try {
-    const { merchantUsersCol } = collections;
+    const { merchantUsersCol, ordersCol } = collections;
     const { search, role, page = 1, limit = 50 } = req.query;
 
     const filter = {};
     if (role && role !== "all") filter.role = role;
     if (search) {
       const re = { $regex: search, $options: "i" };
-      filter.$or = [{ name: re }, { phone: re }, { merchant_id: re }];
+      filter.$or = [
+        { name: re },
+        { business_name: re },
+        { phone: re },
+        { merchant_id: re },
+        { category: re },
+        { location: re },
+        { sales_agent_id: re }
+      ];
     }
 
     const skip = (Number(page) - 1) * Number(limit);
@@ -57,9 +174,36 @@ exports.listUsers = async (req, res) => {
       else if (_id === "both") stats.both = count;
     });
 
+    // Enrich merchants with order metrics dynamically
+    const phones = users.map(u => u.phone).filter(Boolean);
+    const allOrders = phones.length > 0
+      ? await ordersCol.find({ sender_phone: { $in: phones } }).toArray()
+      : [];
+
+    const ordersByPhone = {};
+    allOrders.forEach(o => {
+      if (!o.sender_phone) return;
+      if (!ordersByPhone[o.sender_phone]) ordersByPhone[o.sender_phone] = [];
+      ordersByPhone[o.sender_phone].push(o);
+    });
+
+    // Sort ascending chronologically
+    Object.keys(ordersByPhone).forEach(p => {
+      ordersByPhone[p].sort((a, b) => {
+        const dA = new Date(a.createdAt || a.timestamp || 0);
+        const dB = new Date(b.createdAt || b.timestamp || 0);
+        return dA - dB;
+      });
+    });
+
+    const enrichedUsers = users.map(u => {
+      const uOrders = ordersByPhone[u.phone] || [];
+      return calculateMerchantMetrics(u, uOrders);
+    });
+
     res.json({
       success: true,
-      users: users.map(cleanUser),
+      users: enrichedUsers,
       total,
       page: Number(page),
       stats // Add stats to response
@@ -74,7 +218,11 @@ exports.listUsers = async (req, res) => {
 exports.createUser = async (req, res) => {
   try {
     const { merchantUsersCol } = collections;
-    const { name, phone, role, merchant_id } = req.body;
+    const {
+      name, phone, role, merchant_id,
+      business_name, category, location, sales_agent_id,
+      merchant_status, merchant_type, registration_date
+    } = req.body;
 
     if (!name || !phone || !role) {
       return res.status(400).json({ success: false, error: "name, phone and role are required" });
@@ -90,6 +238,13 @@ exports.createUser = async (req, res) => {
       name: name.trim(),
       phone: phone.trim(),
       role, // "sender" | "receiver" | "both" | "call-center"
+      business_name: business_name ? business_name.trim() : "",
+      category: category ? category.trim() : "",
+      location: location ? location.trim() : "",
+      sales_agent_id: sales_agent_id ? sales_agent_id.trim() : "",
+      merchant_status: merchant_status || "Not Contacted",
+      merchant_type: merchant_type || "New Merchant",
+      registration_date: registration_date ? new Date(registration_date) : new Date(),
       created_at: new Date(),
       created_by: req.user?.email || "hr",
     };
@@ -112,12 +267,25 @@ exports.updateUser = async (req, res) => {
     const _id = safeOid(req.params.id);
     if (!_id) return res.status(400).json({ success: false, error: "Invalid user ID" });
 
-    const { name, phone, role, merchant_id } = req.body;
+    const {
+      name, phone, role, merchant_id,
+      business_name, category, location, sales_agent_id,
+      merchant_status, merchant_type, registration_date
+    } = req.body;
+
     const $set = { updated_at: new Date() };
-    if (name) $set.name = name.trim();
-    if (phone) $set.phone = phone.trim();
-    if (role) $set.role = role;
-    if (merchant_id) $set.merchant_id = merchant_id;
+    if (name !== undefined) $set.name = name.trim();
+    if (phone !== undefined) $set.phone = phone.trim();
+    if (role !== undefined) $set.role = role;
+    if (merchant_id !== undefined) $set.merchant_id = merchant_id;
+
+    if (business_name !== undefined) $set.business_name = business_name.trim();
+    if (category !== undefined) $set.category = category.trim();
+    if (location !== undefined) $set.location = location.trim();
+    if (sales_agent_id !== undefined) $set.sales_agent_id = sales_agent_id.trim();
+    if (merchant_status !== undefined) $set.merchant_status = merchant_status;
+    if (merchant_type !== undefined) $set.merchant_type = merchant_type;
+    if (registration_date !== undefined) $set.registration_date = registration_date ? new Date(registration_date) : null;
 
     const result = await merchantUsersCol.findOneAndUpdate(
       { _id },
@@ -201,9 +369,12 @@ exports.getUserAnalytics = async (req, res) => {
         assigned_driver_id: o.assigned_driver_id || null,
       }));
 
+    const sortedAsSender = [...asSender].reverse();
+    const enrichedUser = calculateMerchantMetrics(user, sortedAsSender);
+
     res.json({
       success: true,
-      user: cleanUser(user),
+      user: enrichedUser,
       stats: {
         sent_count: asSender.length,
         received_count: asReceiver.length,
