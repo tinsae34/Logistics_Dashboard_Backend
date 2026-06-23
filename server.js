@@ -36,6 +36,21 @@ const PORT = process.env.PORT || 5001;
   app.use(analyticsRoutes);
   app.use(merchantUserRoutes);
 
+  // CRM Routes
+  const salesAgentRoutes    = require("./routes/salesAgentRoutes");
+  const leadRoutes          = require("./routes/leadRoutes");
+  const reactivationRoutes  = require("./routes/reactivationRoutes");
+  const incentiveRoutes     = require("./routes/incentiveRoutes");
+  const exportRoutes        = require("./routes/exportRoutes");
+  const notificationRoutes  = require("./routes/notificationRoutes");
+
+  app.use(salesAgentRoutes);
+  app.use(leadRoutes);
+  app.use(reactivationRoutes);
+  app.use(incentiveRoutes);
+  app.use(exportRoutes);
+  app.use(notificationRoutes);
+
   // 4. Register Socket.IO handlers
   registerSocketHandlers(io);
 
