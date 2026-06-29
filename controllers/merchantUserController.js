@@ -132,7 +132,7 @@ function calculateMerchantMetrics(merchant, orders = []) {
 // ── GET /api/merchant-users ──────────────────────────────────────────────────
 exports.listUsers = async (req, res) => {
   try {
-    const { merchantUsersCol, ordersCol } = collections;
+    const { merchantUsersCol } = collections;
     const {
       search, role, page = 1, limit = 50,
       merchant_id, merchant_type, merchant_status,
@@ -140,61 +140,54 @@ exports.listUsers = async (req, res) => {
       date_type, start_date, end_date
     } = req.query;
 
-    const filter = {};
-    if (role && role !== "all") filter.role = role;
+    // Build an $and array — each condition is added as a separate clause.
+    // This avoids any $or key conflicts between name-search and date-range filters.
+    const andClauses = [];
 
-    if (merchant_id) {
-      filter.merchant_id = { $regex: merchant_id, $options: "i" };
-    }
-    if (merchant_type && merchant_type !== "all") {
-      filter.merchant_type = merchant_type;
-    }
-    if (merchant_status && merchant_status !== "all") {
-      filter.merchant_status = merchant_status;
-    }
-    if (sales_agent_id) {
-      filter.sales_agent_id = { $regex: sales_agent_id, $options: "i" };
-    }
-    if (location) {
-      filter.location = { $regex: location, $options: "i" };
-    }
-    if (phone) {
-      filter.phone = { $regex: phone, $options: "i" };
-    }
+    if (role && role !== "all") andClauses.push({ role });
+
+    if (merchant_id) andClauses.push({ merchant_id: { $regex: merchant_id, $options: "i" } });
+
+    if (merchant_type && merchant_type !== "all") andClauses.push({ merchant_type });
+
+    if (merchant_status && merchant_status !== "all") andClauses.push({ merchant_status });
+
+    if (sales_agent_id) andClauses.push({ sales_agent_id: { $regex: sales_agent_id, $options: "i" } });
+
+    if (location) andClauses.push({ location: { $regex: location, $options: "i" } });
+
+    if (phone) andClauses.push({ phone: { $regex: phone, $options: "i" } });
+
     if (name) {
       const re = { $regex: name, $options: "i" };
-      filter.$or = [
-        { name: re },
-        { business_name: re }
-      ];
+      andClauses.push({ $or: [{ name: re }, { business_name: re }] });
     }
 
     if (date_type && (start_date || end_date)) {
       const dateFilter = {};
-      if (start_date) {
-        dateFilter.$gte = new Date(start_date);
-      }
+      if (start_date) dateFilter.$gte = new Date(start_date);
       if (end_date) {
         const end = new Date(end_date);
         end.setHours(23, 59, 59, 999);
         dateFilter.$lte = end;
       }
-
       if (date_type === "registration_date") {
-        filter.$or = [
-          { registration_date: dateFilter },
-          { registration_date: { $exists: false }, created_at: dateFilter }
-        ];
+        andClauses.push({
+          $or: [
+            { registration_date: dateFilter },
+            { registration_date: { $exists: false }, created_at: dateFilter }
+          ]
+        });
       } else if (date_type === "activation_date") {
-        filter.activation_date = dateFilter;
+        andClauses.push({ activation_date: dateFilter });
       } else if (date_type === "reactivation_date") {
-        filter.reactivation_date = dateFilter;
+        andClauses.push({ reactivation_date: dateFilter });
       }
     }
 
     if (search) {
       const re = { $regex: search, $options: "i" };
-      const searchFilter = {
+      andClauses.push({
         $or: [
           { name: re },
           { business_name: re },
@@ -204,77 +197,49 @@ exports.listUsers = async (req, res) => {
           { location: re },
           { sales_agent_id: re }
         ]
-      };
-      if (Object.keys(filter).length > 0) {
-        filter.$and = [searchFilter];
-      } else {
-        Object.assign(filter, searchFilter);
-      }
+      });
     }
+
+    // Compose final filter
+    const filter = andClauses.length === 0 ? {} : andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
 
     const skip = (Number(page) - 1) * Number(limit);
     const [users, total, roleCounts] = await Promise.all([
       merchantUsersCol.find(filter).sort({ created_at: -1 }).skip(skip).limit(Number(limit)).toArray(),
       merchantUsersCol.countDocuments(filter),
-      // Get role counts for ALL users (not just filtered)
       merchantUsersCol.aggregate([
         { $group: { _id: "$role", count: { $sum: 1 } } }
       ]).toArray()
     ]);
 
-    // Convert role counts to object
     const stats = {
       total: await merchantUsersCol.countDocuments(),
       senders: 0,
       receivers: 0,
       both: 0
     };
-
     roleCounts.forEach(({ _id, count }) => {
       if (_id === "sender") stats.senders = count;
       else if (_id === "receiver") stats.receivers = count;
       else if (_id === "both") stats.both = count;
     });
 
-    // Enrich merchants with order metrics dynamically
-    const phones = users.map(u => u.phone).filter(Boolean);
-    const allOrders = phones.length > 0
-      ? await ordersCol.find({ sender_phone: { $in: phones } }).toArray()
-      : [];
-
-    const ordersByPhone = {};
-    allOrders.forEach(o => {
-      if (!o.sender_phone) return;
-      if (!ordersByPhone[o.sender_phone]) ordersByPhone[o.sender_phone] = [];
-      ordersByPhone[o.sender_phone].push(o);
-    });
-
-    // Sort ascending chronologically
-    Object.keys(ordersByPhone).forEach(p => {
-      ordersByPhone[p].sort((a, b) => {
-        const dA = new Date(a.createdAt || a.timestamp || 0);
-        const dB = new Date(b.createdAt || b.timestamp || 0);
-        return dA - dB;
-      });
-    });
-
-    const enrichedUsers = users.map(u => {
-      const uOrders = ordersByPhone[u.phone] || [];
-      return calculateMerchantMetrics(u, uOrders);
-    });
+    // Return stored metrics directly (populated by syncMerchantMetricsForPhone)
+    const cleanedUsers = users.map(u => ({ ...u, _id: String(u._id) }));
 
     res.json({
       success: true,
-      users: enrichedUsers,
+      users: cleanedUsers,
       total,
       page: Number(page),
-      stats // Add stats to response
+      stats
     });
   } catch (err) {
     console.error("listUsers error:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 };
+
 
 // ── POST /api/merchant-users ─────────────────────────────────────────────────
 exports.createUser = async (req, res) => {

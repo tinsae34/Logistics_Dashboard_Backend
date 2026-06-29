@@ -22,10 +22,6 @@ function calculateMerchantMetrics(merchant, orders = []) {
   const activation_date = firstCompletedOrder
     ? (firstCompletedOrder.createdAt || firstCompletedOrder.timestamp) : null;
 
-  const lastOrder = orders[orders.length - 1];
-  const last_order_date = lastOrder
-    ? (lastOrder.createdAt || lastOrder.timestamp) : null;
-
   let status = merchant.merchant_status || "Not Contacted";
   let type = merchant.merchant_type || "New Merchant";
   let reactivation_date = merchant.reactivation_date || null;
@@ -35,13 +31,13 @@ function calculateMerchantMetrics(merchant, orders = []) {
     : new Date(merchant.created_at || now);
 
   if (orders.length > 0) {
-    const lastOrderDateObj = new Date(last_order_date);
+    const lastOrder = orders[orders.length - 1];
+    const lastOrderDateObj = new Date(lastOrder.createdAt || lastOrder.timestamp);
     if (lastOrderDateObj < threeMonthsAgo) {
       status = "Dormant";
     } else {
       let hasReactivation = false;
       let lastReactivationTime = null;
-
       for (let i = 0; i < orders.length; i++) {
         const currentOrderDate = new Date(orders[i].createdAt || orders[i].timestamp);
         const prevDate = i === 0 ? regDate : new Date(orders[i - 1].createdAt || orders[i - 1].timestamp);
@@ -51,17 +47,13 @@ function calculateMerchantMetrics(merchant, orders = []) {
           lastReactivationTime = currentOrderDate;
         }
       }
-
       if (hasReactivation) {
         reactivation_date = lastReactivationTime;
-        const lastOrderDateObj2 = new Date(lastOrder.createdAt || lastOrder.timestamp);
-        if (lastOrderDateObj2.getTime() === lastReactivationTime.getTime()) {
-          status = "Reactivated (First Order Completed)";
-          type = "Reactivated Merchant";
-        } else {
-          status = "Active";
-          type = "Reactivated Merchant";
-        }
+        type = "Reactivated Merchant";
+        const lastOrderDate = new Date(lastOrder.createdAt || lastOrder.timestamp);
+        status = lastOrderDate.getTime() === lastReactivationTime.getTime()
+          ? "Reactivated (First Order Completed)"
+          : "Active";
       } else {
         status = orders.length === 1 ? "Activated" : "Active";
         type = regDate < threeMonthsAgo ? "Historical Merchant" : "New Merchant";
@@ -86,63 +78,83 @@ function calculateMerchantMetrics(merchant, orders = []) {
   };
 }
 
+async function withRetry(fn, retries = 3, delayMs = 3000) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (attempt === retries) throw err;
+      console.log(`  ↺ Retry ${attempt}/${retries} after error: ${err.message}`);
+      await new Promise(r => setTimeout(r, delayMs * attempt));
+    }
+  }
+}
+
 async function run() {
   try {
     const start = Date.now();
     await initDb();
     const { merchantUsersCol, ordersCol } = collections;
 
-    // ── Step 1: Build phone → orders map using a cursor (batched, avoids OOM) ──
-    console.log("Building phone→orders map using cursor (batched)...");
-    const ordersByPhone = {};
-    const BATCH_SIZE = 500;
+    // ── Step 1: Get total merchant count ────────────────────────────────────
+    const totalMerchants = await merchantUsersCol.countDocuments();
+    console.log(`Total merchants to process: ${totalMerchants}`);
 
-    const cursor = ordersCol.find(
-      { sender_phone: { $exists: true, $ne: null, $ne: "" } },
-      { projection: { sender_phone: 1, status: 1, price: 1, createdAt: 1, timestamp: 1 } }
-    ).batchSize(BATCH_SIZE);
-
-    let orderCount = 0;
-    for await (const order of cursor) {
-      const phone = (order.sender_phone || "").trim();
-      if (!phone) continue;
-      if (!ordersByPhone[phone]) ordersByPhone[phone] = [];
-      ordersByPhone[phone].push(order);
-      orderCount++;
-    }
-    console.log(`Mapped ${orderCount} orders across ${Object.keys(ordersByPhone).length} unique phones.`);
-
-    // Sort each phone's orders chronologically
-    for (const phone of Object.keys(ordersByPhone)) {
-      ordersByPhone[phone].sort((a, b) => {
-        const dA = new Date(a.createdAt || a.timestamp || 0);
-        const dB = new Date(b.createdAt || b.timestamp || 0);
-        return dA - dB;
-      });
-    }
-
-    // ── Step 2: Process merchants in batches ─────────────────────────────────
-    console.log("Fetching and processing merchant users in batches...");
-    const MERCHANT_BATCH = 500;
+    // ── Step 2: Process merchants in batches of 100 ─────────────────────────
+    // For each batch, fetch only their orders (bounded $in query)
+    const MERCHANT_BATCH = 100;
+    const ORDER_FETCH_LIMIT = 200; // per phone at most
     let skip = 0;
-    let totalMatched = 0;
     let totalModified = 0;
+    let batchNum = 0;
 
-    // eslint-disable-next-line no-constant-condition
     while (true) {
-      const users = await merchantUsersCol
-        .find({})
-        .skip(skip)
-        .limit(MERCHANT_BATCH)
-        .toArray();
+      const users = await withRetry(() =>
+        merchantUsersCol
+          .find({})
+          .skip(skip)
+          .limit(MERCHANT_BATCH)
+          .project({ _id: 1, phone: 1, name: 1, merchant_status: 1, merchant_type: 1, registration_date: 1, created_at: 1, reactivation_date: 1 })
+          .toArray()
+      );
 
       if (users.length === 0) break;
+      batchNum++;
 
+      const phones = users.map(u => (u.phone || "").trim()).filter(Boolean);
+
+      // Fetch orders for this batch of phones (bounded, never all orders at once)
+      const batchOrders = phones.length > 0
+        ? await withRetry(() =>
+          ordersCol
+            .find(
+              { sender_phone: { $in: phones } },
+              { projection: { sender_phone: 1, status: 1, price: 1, createdAt: 1, timestamp: 1 } }
+            )
+            .toArray()
+          )
+        : [];
+
+      // Group by phone
+      const ordersByPhone = {};
+      for (const o of batchOrders) {
+        const p = (o.sender_phone || "").trim();
+        if (!p) continue;
+        if (!ordersByPhone[p]) ordersByPhone[p] = [];
+        ordersByPhone[p].push(o);
+      }
+      // Sort chronologically
+      for (const p of Object.keys(ordersByPhone)) {
+        ordersByPhone[p].sort((a, b) => {
+          return new Date(a.createdAt || a.timestamp || 0) - new Date(b.createdAt || b.timestamp || 0);
+        });
+      }
+
+      // Calculate and bulkWrite metrics
       const bulkOps = users.map(u => {
         const phone = (u.phone || "").trim();
         const uOrders = phone ? (ordersByPhone[phone] || []) : [];
         const metrics = calculateMerchantMetrics(u, uOrders);
-
         return {
           updateOne: {
             filter: { _id: u._id },
@@ -162,16 +174,16 @@ async function run() {
         };
       });
 
-      const result = await merchantUsersCol.bulkWrite(bulkOps);
-      totalMatched += result.matchedCount;
+      const result = await withRetry(() => merchantUsersCol.bulkWrite(bulkOps));
       totalModified += result.modifiedCount;
 
       skip += MERCHANT_BATCH;
-      console.log(`Progress: ${skip} processed — matched=${totalMatched}, modified=${totalModified}`);
+      const elapsed = ((Date.now() - start) / 1000).toFixed(1);
+      console.log(`[Batch ${batchNum}] processed=${skip}/${totalMerchants}  modified=${totalModified}  elapsed=${elapsed}s`);
     }
 
     console.log(`\n✅ Migration complete in ${((Date.now() - start) / 1000).toFixed(2)}s`);
-    console.log(`   Total matched: ${totalMatched} | Total modified: ${totalModified}`);
+    console.log(`   Total modified: ${totalModified} / ${totalMerchants}`);
     process.exit(0);
   } catch (err) {
     console.error("Migration failed:", err.message);
