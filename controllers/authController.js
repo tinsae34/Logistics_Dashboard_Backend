@@ -31,7 +31,7 @@ exports.googleLogin = async (req, res) => {
     } else {
       const updateData = { lastLogin: new Date() };
       if (role) {
-        const validRoles = ["call-center", "admin", "hr", "sales-agent", "team-leader"];
+        const validRoles = ["call-center", "admin", "hr"];
         if (validRoles.includes(role)) {
           updateData.role = role;
           user.role = role;
@@ -77,7 +77,7 @@ exports.traditionalLogin = async (req, res) => {
       if (!isMatch) return res.status(401).json({ error: "Invalid credentials" });
       
       if (role && role !== user.role) {
-        const validRoles = ["call-center", "admin", "hr", "sales-agent", "team-leader"];
+        const validRoles = ["call-center", "admin", "hr"];
         if (validRoles.includes(role)) {
           await usersCol.updateOne({ _id: user._id }, { $set: { role } });
           user.role = role;

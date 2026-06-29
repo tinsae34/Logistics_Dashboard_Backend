@@ -10,7 +10,8 @@
     "migration:update-ids": "node scripts/updateMerchantIds.js",
     "migration:rename-callcenter": "node scripts/renameToCallCenter.js",
     "migration:fix-callcenter-roles": "node scripts/fixCallCenterRoles.js",
-    "orders:add-ids": "node scripts/addOrderIds.js"
+    "orders:add-ids": "node scripts/addOrderIds.js",
+    "migration:metrics": "node scripts/updateMerchantMetrics.js"
   },
   "dependencies": {
     "@socket.io/redis-adapter": "^8.3.0",

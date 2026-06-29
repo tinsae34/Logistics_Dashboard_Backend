@@ -5,8 +5,23 @@ const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate } = requ
 const { getAddisTime } = require("../utils/time");
 const { sendPushNotification } = require("../services/firebaseService");
 const { generateOrderId } = require("../utils/orderIdGenerator");
+const { syncMerchantMetricsForPhone } = require("./merchantUserController");
 
 module.exports = (io) => {
+  const syncOrderMerchants = async (order) => {
+    if (!order) return;
+    try {
+      if (order.sender_phone) {
+        syncMerchantMetricsForPhone(order.sender_phone, order.username || order.user_name || "Unknown User", "sender").catch(console.error);
+      }
+      if (order.receiver_phone) {
+        syncMerchantMetricsForPhone(order.receiver_phone, order.receiver_name || "Unknown User", "receiver").catch(console.error);
+      }
+    } catch (err) {
+      console.error("syncOrderMerchants error:", err);
+    }
+  };
+
   const createDelivery = async (req, res) => {
     try {
       const {
@@ -108,6 +123,7 @@ module.exports = (io) => {
 
       const result = await collections.ordersCol.insertOne(newOrder);
       newOrder._id = result.insertedId;
+      syncOrderMerchants(newOrder).catch(console.error);
 
       // ── Nearby Driver Search (MongoDB $near query, 5 km radius) ──
       let nearbyDriversMongo = [];
@@ -235,12 +251,24 @@ module.exports = (io) => {
         updates.dropoffLocation = dropoffLocation;
       }
 
+      const oldOrder = await collections.ordersCol.findOne({ _id });
+
       const result = await collections.ordersCol.findOneAndUpdate(
         { _id }, { $set: updates }, { returnDocument: "after" }
       );
 
       const updatedOrder = result.value || result;
       const sanitized = { ...updatedOrder, _id: updatedOrder._id.toString() };
+
+      if (oldOrder) {
+        if (oldOrder.sender_phone && oldOrder.sender_phone !== updatedOrder.sender_phone) {
+          syncMerchantMetricsForPhone(oldOrder.sender_phone).catch(console.error);
+        }
+        if (oldOrder.receiver_phone && oldOrder.receiver_phone !== updatedOrder.receiver_phone) {
+          syncMerchantMetricsForPhone(oldOrder.receiver_phone).catch(console.error);
+        }
+      }
+      syncOrderMerchants(updatedOrder).catch(console.error);
 
       broadcastUpdate(io, sanitized);
       emitStatusUpdate(io, sanitized);
@@ -259,6 +287,7 @@ module.exports = (io) => {
     if (!order) return res.status(404).json({ error: "Order not found" });
 
     await collections.ordersCol.deleteOne({ _id });
+    syncOrderMerchants(order).catch(console.error);
     io.emit("order_deleted", { _id: order._id.toString() });
     res.json({ success: true });
   };
@@ -288,6 +317,7 @@ module.exports = (io) => {
 
       const order = result.value || result;
       const sanitizedOrder = { ...order, _id: order._id.toString() };
+      syncOrderMerchants(order).catch(console.error);
 
       broadcastUpdate(io, sanitizedOrder);
       emitStatusUpdate(io, sanitizedOrder);
@@ -456,6 +486,7 @@ module.exports = (io) => {
       if (!updated) return res.status(404).json({ error: "Order not found after update" });
 
       const order = { ...updated, _id: updated._id.toString() };
+      syncOrderMerchants(updated).catch(console.error);
       io.emit("order_updated", order);
       res.json(order);
     } catch (err) {
@@ -523,6 +554,7 @@ module.exports = (io) => {
       if (!result) return res.status(404).json({ error: "Order not found" });
 
       const updatedOrder = { ...result, _id: result._id.toString() };
+      syncOrderMerchants(result).catch(console.error);
       io.emit("order_updated", updatedOrder);
       res.json({ success: true, order: updatedOrder });
     } catch (err) {

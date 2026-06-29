@@ -133,21 +133,83 @@ function calculateMerchantMetrics(merchant, orders = []) {
 exports.listUsers = async (req, res) => {
   try {
     const { merchantUsersCol, ordersCol } = collections;
-    const { search, role, page = 1, limit = 50 } = req.query;
+    const {
+      search, role, page = 1, limit = 50,
+      merchant_id, merchant_type, merchant_status,
+      sales_agent_id, location, phone, name,
+      date_type, start_date, end_date
+    } = req.query;
 
     const filter = {};
     if (role && role !== "all") filter.role = role;
-    if (search) {
-      const re = { $regex: search, $options: "i" };
+
+    if (merchant_id) {
+      filter.merchant_id = { $regex: merchant_id, $options: "i" };
+    }
+    if (merchant_type && merchant_type !== "all") {
+      filter.merchant_type = merchant_type;
+    }
+    if (merchant_status && merchant_status !== "all") {
+      filter.merchant_status = merchant_status;
+    }
+    if (sales_agent_id) {
+      filter.sales_agent_id = { $regex: sales_agent_id, $options: "i" };
+    }
+    if (location) {
+      filter.location = { $regex: location, $options: "i" };
+    }
+    if (phone) {
+      filter.phone = { $regex: phone, $options: "i" };
+    }
+    if (name) {
+      const re = { $regex: name, $options: "i" };
       filter.$or = [
         { name: re },
-        { business_name: re },
-        { phone: re },
-        { merchant_id: re },
-        { category: re },
-        { location: re },
-        { sales_agent_id: re }
+        { business_name: re }
       ];
+    }
+
+    if (date_type && (start_date || end_date)) {
+      const dateFilter = {};
+      if (start_date) {
+        dateFilter.$gte = new Date(start_date);
+      }
+      if (end_date) {
+        const end = new Date(end_date);
+        end.setHours(23, 59, 59, 999);
+        dateFilter.$lte = end;
+      }
+
+      if (date_type === "registration_date") {
+        filter.$or = [
+          { registration_date: dateFilter },
+          { registration_date: { $exists: false }, created_at: dateFilter }
+        ];
+      } else if (date_type === "activation_date") {
+        filter.activation_date = dateFilter;
+      } else if (date_type === "reactivation_date") {
+        filter.reactivation_date = dateFilter;
+      }
+    }
+
+    if (search) {
+      const re = { $regex: search, $options: "i" };
+      const searchFilter = {
+        $or: [
+          { name: re },
+          { business_name: re },
+          { phone: re },
+          { merchant_id: re },
+          { category: re },
+          { location: re },
+          { sales_agent_id: re }
+        ]
+      };
+      if (Object.keys(filter).length > 0) {
+        filter.$and = [searchFilter];
+      } else {
+        Object.assign(filter, searchFilter);
+      }
     }
 
     const skip = (Number(page) - 1) * Number(limit);
@@ -250,7 +312,9 @@ exports.createUser = async (req, res) => {
     };
 
     const result = await merchantUsersCol.insertOne(doc);
-    res.status(201).json({ success: true, user: cleanUser({ ...doc, _id: result.insertedId }) });
+    await syncMerchantMetricsForPhone(phone.trim(), name.trim(), role);
+    const savedUser = await merchantUsersCol.findOne({ _id: result.insertedId });
+    res.status(201).json({ success: true, user: cleanUser(savedUser) });
   } catch (err) {
     if (err.code === 11000) {
       return res.status(409).json({ success: false, error: "Phone number already registered" });
@@ -287,14 +351,28 @@ exports.updateUser = async (req, res) => {
     if (merchant_type !== undefined) $set.merchant_type = merchant_type;
     if (registration_date !== undefined) $set.registration_date = registration_date ? new Date(registration_date) : null;
 
+    const oldUser = await merchantUsersCol.findOne({ _id });
+    if (!oldUser) return res.status(404).json({ success: false, error: "User not found" });
+
     const result = await merchantUsersCol.findOneAndUpdate(
       { _id },
       { $set },
       { returnDocument: "after" }
     );
 
-    if (!result) return res.status(404).json({ success: false, error: "User not found" });
-    res.json({ success: true, user: cleanUser(result) });
+    const updatedUser = result.value || result;
+    if (!updatedUser) return res.status(404).json({ success: false, error: "User not found" });
+
+    if (phone !== undefined || name !== undefined || role !== undefined) {
+      if (oldUser.phone !== updatedUser.phone) {
+        // Recalculate metrics for the old phone as it no longer has these orders
+        await syncMerchantMetricsForPhone(oldUser.phone);
+      }
+      await syncMerchantMetricsForPhone(updatedUser.phone, updatedUser.name, updatedUser.role);
+    }
+
+    const finalUser = await merchantUsersCol.findOne({ _id });
+    res.json({ success: true, user: cleanUser(finalUser) });
   } catch (err) {
     if (err.code === 11000) {
       return res.status(409).json({ success: false, error: "Phone number already in use" });
@@ -422,9 +500,11 @@ exports.migrateFromOrders = async (req, res) => {
             phone,
             role: "sender",
             created_at: new Date(createdAt),
+            orders: [order]
           });
         } else {
           const existing = userMap.get(phone);
+          existing.orders.push(order);
           if (existing.name === "Unknown User" && name !== "Unknown User") {
             existing.name = name;
           }
@@ -451,9 +531,11 @@ exports.migrateFromOrders = async (req, res) => {
             phone,
             role: "receiver",
             created_at: new Date(createdAt),
+            orders: [order]
           });
         } else {
           const existing = userMap.get(phone);
+          existing.orders.push(order);
           if (existing.name === "Unknown User" && name !== "Unknown User") {
             existing.name = name;
           }
@@ -483,27 +565,70 @@ exports.migrateFromOrders = async (req, res) => {
 
       const existingUser = await merchantUsersCol.findOne({ phone });
 
+      const uOrders = userInfo.orders || [];
+      // Sort orders chronologically ascending
+      uOrders.sort((a, b) => {
+        const dA = new Date(a.createdAt || a.timestamp || 0);
+        const dB = new Date(b.createdAt || b.timestamp || 0);
+        return dA - dB;
+      });
+
+      // Filter sender-only orders for metrics calculation
+      const senderOrders = uOrders.filter(o => o.sender_phone && o.sender_phone.trim() === phone);
+      const metrics = calculateMerchantMetrics({
+        phone: userInfo.phone,
+        created_at: userInfo.created_at,
+        merchant_status: existingUser ? existingUser.merchant_status : "Not Contacted",
+        merchant_type: existingUser ? existingUser.merchant_type : "New Merchant",
+        reactivation_date: existingUser ? existingUser.reactivation_date : null,
+      }, senderOrders);
+
       if (existingUser) {
-        // Update existing user if they should be call-center
+        // Update existing user metrics
+        const updates = {
+          merchant_status: metrics.merchant_status,
+          merchant_type: metrics.merchant_type,
+          registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
+          activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
+          reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
+          total_deliveries: metrics.total_deliveries,
+          total_revenue: metrics.total_revenue,
+          last_delivery_date: metrics.last_delivery_date ? new Date(metrics.last_delivery_date) : null,
+          updated_at: new Date()
+        };
         if (isCallCenter && existingUser.role !== "call-center") {
-          await merchantUsersCol.updateOne(
-            { _id: existingUser._id },
-            { $set: { role: "call-center", updated_at: new Date() } }
-          );
+          updates.role = "call-center";
           updatedCount++;
         } else {
           skippedCount++;
         }
+        await merchantUsersCol.updateOne(
+          { _id: existingUser._id },
+          { $set: updates }
+        );
         continue;
       }
 
+      const role = isCallCenter ? "call-center" : userInfo.role;
       const merchantUser = {
-        merchant_id: generateMerchantId(isCallCenter ? "call-center" : userInfo.role),
+        merchant_id: generateMerchantId(role),
         name: userInfo.name.trim(),
         phone: userInfo.phone,
-        role: isCallCenter ? "call-center" : userInfo.role,
+        role: role,
+        business_name: "",
+        category: "",
+        location: "",
+        sales_agent_id: "",
         created_at: userInfo.created_at,
         created_by: req.user?.email || "hr_migration",
+        merchant_status: metrics.merchant_status,
+        merchant_type: metrics.merchant_type,
+        registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
+        activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
+        reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
+        total_deliveries: metrics.total_deliveries,
+        total_revenue: metrics.total_revenue,
+        last_delivery_date: metrics.last_delivery_date ? new Date(metrics.last_delivery_date) : null,
       };
 
       await merchantUsersCol.insertOne(merchantUser);
@@ -512,7 +637,7 @@ exports.migrateFromOrders = async (req, res) => {
 
     res.json({
       success: true,
-      message: `Migration completed. Migrated ${insertedCount} new users, updated ${updatedCount} to call-center, skipped ${skippedCount} existing users.`,
+      message: `Migration completed. Migrated ${insertedCount} new users, updated ${updatedCount} to call-center, updated metrics for all users.`,
       migrated: insertedCount,
       updated: updatedCount,
       skipped: skippedCount,
@@ -522,3 +647,94 @@ exports.migrateFromOrders = async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 };
+
+// ── HELPER: Sync and recalculate metrics for a single merchant phone ───────────
+const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = null) => {
+  if (!phone) return null;
+  const normalizedPhone = phone.trim();
+  if (!normalizedPhone) return null;
+
+  const { merchantUsersCol, ordersCol } = collections;
+
+  // 1. Fetch user by phone
+  let merchant = await merchantUsersCol.findOne({ phone: normalizedPhone });
+
+  // 2. Fetch all orders for this phone
+  const asSender = await ordersCol.find({ sender_phone: { $regex: normalizedPhone.replace(/^\+/, "\\+"), $options: "i" } }).toArray();
+  const asReceiver = await ordersCol.find({ receiver_phone: { $regex: normalizedPhone.replace(/^\+/, "\\+"), $options: "i" } }).toArray();
+
+  // Determine role dynamically based on order participation
+  let role = roleHint || (merchant ? merchant.role : "sender");
+  if (asSender.length > 0 && asReceiver.length > 0) {
+    if (role !== "call-center") role = "both";
+  } else if (asSender.length > 0) {
+    if (role !== "call-center" && role !== "both") role = "sender";
+  } else if (asReceiver.length > 0) {
+    if (role !== "call-center" && role !== "both") role = "receiver";
+  }
+
+  // Calculate metrics using sender orders
+  const senderOrders = [...asSender];
+  senderOrders.sort((a, b) => {
+    const dA = new Date(a.createdAt || a.timestamp || 0);
+    const dB = new Date(b.createdAt || b.timestamp || 0);
+    return dA - dB;
+  });
+
+  const dummyMerchant = merchant || {
+    phone: normalizedPhone,
+    merchant_status: "Not Contacted",
+    merchant_type: "New Merchant",
+    registration_date: new Date()
+  };
+
+  const metrics = calculateMerchantMetrics(dummyMerchant, senderOrders);
+
+  if (merchant) {
+    // Update existing merchant document
+    await merchantUsersCol.updateOne(
+      { _id: merchant._id },
+      {
+        $set: {
+          role,
+          merchant_status: metrics.merchant_status,
+          merchant_type: metrics.merchant_type,
+          registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
+          activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
+          reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
+          total_deliveries: metrics.total_deliveries,
+          total_revenue: metrics.total_revenue,
+          last_delivery_date: metrics.last_delivery_date ? new Date(metrics.last_delivery_date) : null,
+          updated_at: new Date()
+        }
+      }
+    );
+  } else {
+    // Automatically create new merchant user (Live Registration)
+    const name = nameHint || "Unknown User";
+    const newMerchant = {
+      merchant_id: generateMerchantId(role),
+      name,
+      phone: normalizedPhone,
+      role,
+      business_name: "",
+      category: "",
+      location: "",
+      sales_agent_id: "",
+      merchant_status: metrics.merchant_status,
+      merchant_type: metrics.merchant_type,
+      registration_date: metrics.registration_date ? new Date(metrics.registration_date) : new Date(),
+      activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
+      reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
+      total_deliveries: metrics.total_deliveries,
+      total_revenue: metrics.total_revenue,
+      last_delivery_date: metrics.last_delivery_date ? new Date(metrics.last_delivery_date) : null,
+      created_at: new Date(),
+      created_by: "system_live_sync"
+    };
+    await merchantUsersCol.insertOne(newMerchant);
+  }
+};
+
+exports.calculateMerchantMetrics = calculateMerchantMetrics;
+exports.syncMerchantMetricsForPhone = syncMerchantMetricsForPhone;
