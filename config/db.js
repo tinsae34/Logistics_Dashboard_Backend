@@ -51,6 +51,7 @@ async function initDb() {
   await collections.merchantUsersCol.createIndex({ reactivation_date: 1 }, { sparse: true });
   await collections.merchantUsersCol.createIndex({ sales_agent_id: 1 }, { sparse: true });
   await collections.merchantUsersCol.createIndex({ location: 1 }, { sparse: true });
+  await collections.merchantUsersCol.createIndex({ total_deliveries: -1 });
 
   console.log(" ✅ MongoDB connected (orders & drivers) — indexes ensured");
 }

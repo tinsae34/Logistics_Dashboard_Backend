@@ -205,7 +205,7 @@ exports.listUsers = async (req, res) => {
 
     const skip = (Number(page) - 1) * Number(limit);
     const [users, total, roleCounts] = await Promise.all([
-      merchantUsersCol.find(filter).sort({ created_at: -1 }).skip(skip).limit(Number(limit)).toArray(),
+      merchantUsersCol.find(filter).sort({ total_deliveries: -1, created_at: -1 }).skip(skip).limit(Number(limit)).toArray(),
       merchantUsersCol.countDocuments(filter),
       merchantUsersCol.aggregate([
         { $group: { _id: "$role", count: { $sum: 1 } } }
