@@ -597,7 +597,7 @@ exports.migrateFromOrders = async (req, res) => {
         sales_agent_id: "",
         user_source: "existing_user", // Mark as existing user from orders
         created_at: userInfo.created_at,
-        created_by: req.user?.email || "hr_migration",
+        created_by: "hr_migration",
         merchant_status: metrics.merchant_status,
         merchant_type: metrics.merchant_type,
         registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
