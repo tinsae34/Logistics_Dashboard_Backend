@@ -157,7 +157,12 @@ exports.listUsers = async (req, res) => {
 
     if (location) andClauses.push({ location: { $regex: location, $options: "i" } });
 
-    if (phone) andClauses.push({ phone: { $regex: normalizePhone(phone), $options: "i" } });
+    if (phone) {
+      const normedPhone = normalizePhone(phone);
+      // Escape regex metacharacters (e.g. the leading '+' in +251...) before using as a $regex pattern
+      const escapedPhone = normedPhone.replace(/[+*?^$()|{}\[\]\\]/g, '\\$&');
+      andClauses.push({ phone: { $regex: escapedPhone, $options: "i" } });
+    }
 
     if (name) {
       const re = { $regex: name, $options: "i" };
@@ -199,7 +204,8 @@ exports.listUsers = async (req, res) => {
         { sales_agent_id: re }
       ];
       if (normalizedSearch && normalizedSearch !== search) {
-        searchOr.push({ phone: { $regex: normalizedSearch, $options: "i" } });
+        const escapedNorm = normalizedSearch.replace(/[+*?^$()|{}\[\]\\]/g, '\\$&');
+        searchOr.push({ phone: { $regex: escapedNorm, $options: "i" } });
       }
       andClauses.push({ $or: searchOr });
     }
