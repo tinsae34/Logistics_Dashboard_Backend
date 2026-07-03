@@ -85,4 +85,22 @@ const emitDriverStatusUpdate = (io, driver) => {
   });
 };
 
-module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate };
+const normalizePhone = (phone) => {
+  if (!phone) return "";
+  let clean = String(phone).replace(/[^\d+]/g, '').trim();
+  if (clean.startsWith('00251')) {
+    clean = '+251' + clean.slice(5);
+  }
+  if (clean.startsWith('251') && !clean.startsWith('+251')) {
+    clean = '+' + clean;
+  }
+  if (clean.startsWith('0') && clean.length === 10) {
+    clean = '+251' + clean.slice(1);
+  }
+  if (clean.length === 9 && (clean.startsWith('9') || clean.startsWith('7'))) {
+    clean = '+251' + clean;
+  }
+  return clean;
+};
+
+module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate, normalizePhone };

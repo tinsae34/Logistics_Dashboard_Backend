@@ -1,7 +1,7 @@
 const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
+const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, normalizePhone } = require("../utils/helpers");
 const { getAddisTime } = require("../utils/time");
 const { sendPushNotification } = require("../services/firebaseService");
 const { generateOrderId } = require("../utils/orderIdGenerator");
@@ -112,7 +112,10 @@ module.exports = (io) => {
         username,
         user_name: username,
         source: source || "web",
-        pickup, dropoff, sender_phone, receiver_phone, full_address,
+        pickup, dropoff,
+        sender_phone: normalizePhone(sender_phone),
+        receiver_phone: normalizePhone(receiver_phone),
+        full_address,
         quantity: Number(quantity) || 1,
         item_description, payment_from_sender_or_receiver, delivery_type,
         price: price !== undefined && price !== null ? Number(price) : null,
@@ -201,6 +204,8 @@ module.exports = (io) => {
 
       const updates = { ...req.body };
       delete updates._id;
+      if (updates.sender_phone) updates.sender_phone = normalizePhone(updates.sender_phone);
+      if (updates.receiver_phone) updates.receiver_phone = normalizePhone(updates.receiver_phone);
       if (updates.quantity) updates.quantity = Number(updates.quantity);
       if (updates.price !== undefined && updates.price !== "" && updates.price !== null) {
         updates.price = Number(updates.price);

@@ -1,5 +1,6 @@
 const { collections } = require("../config/db");
 const { ObjectId } = require("mongodb");
+const { normalizePhone } = require("../utils/helpers");
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -156,7 +157,7 @@ exports.listUsers = async (req, res) => {
 
     if (location) andClauses.push({ location: { $regex: location, $options: "i" } });
 
-    if (phone) andClauses.push({ phone: { $regex: phone, $options: "i" } });
+    if (phone) andClauses.push({ phone: { $regex: normalizePhone(phone), $options: "i" } });
 
     if (name) {
       const re = { $regex: name, $options: "i" };
@@ -187,17 +188,20 @@ exports.listUsers = async (req, res) => {
 
     if (search) {
       const re = { $regex: search, $options: "i" };
-      andClauses.push({
-        $or: [
-          { name: re },
-          { business_name: re },
-          { phone: re },
-          { merchant_id: re },
-          { category: re },
-          { location: re },
-          { sales_agent_id: re }
-        ]
-      });
+      const normalizedSearch = normalizePhone(search);
+      const searchOr = [
+        { name: re },
+        { business_name: re },
+        { phone: re },
+        { merchant_id: re },
+        { category: re },
+        { location: re },
+        { sales_agent_id: re }
+      ];
+      if (normalizedSearch && normalizedSearch !== search) {
+        searchOr.push({ phone: { $regex: normalizedSearch, $options: "i" } });
+      }
+      andClauses.push({ $or: searchOr });
     }
 
     // Compose final filter
@@ -255,7 +259,9 @@ exports.createUser = async (req, res) => {
       return res.status(400).json({ success: false, error: "name, phone and role are required" });
     }
 
-    const existing = await merchantUsersCol.findOne({ phone });
+    const normalizedPhone = normalizePhone(phone);
+
+    const existing = await merchantUsersCol.findOne({ phone: normalizedPhone });
     if (existing) {
       return res.status(409).json({ success: false, error: "A user with this phone already exists" });
     }
@@ -263,7 +269,7 @@ exports.createUser = async (req, res) => {
     const doc = {
       merchant_id: merchant_id || generateMerchantId(role),
       name: name.trim(),
-      phone: phone.trim(),
+      phone: normalizedPhone,
       role, // "sender" | "receiver" | "both" | "call-center"
       business_name: business_name ? business_name.trim() : "",
       category: category ? category.trim() : "",
@@ -272,12 +278,13 @@ exports.createUser = async (req, res) => {
       merchant_status: merchant_status || "Not Contacted",
       merchant_type: merchant_type || "New Merchant",
       registration_date: registration_date ? new Date(registration_date) : new Date(),
+      user_source: "manually_added", // Distinguish manually added users
       created_at: new Date(),
       created_by: req.user?.email || "hr",
     };
 
     const result = await merchantUsersCol.insertOne(doc);
-    await syncMerchantMetricsForPhone(phone.trim(), name.trim(), role);
+    await syncMerchantMetricsForPhone(normalizedPhone, name.trim(), role);
     const savedUser = await merchantUsersCol.findOne({ _id: result.insertedId });
     res.status(201).json({ success: true, user: cleanUser(savedUser) });
   } catch (err) {
@@ -304,7 +311,7 @@ exports.updateUser = async (req, res) => {
 
     const $set = { updated_at: new Date() };
     if (name !== undefined) $set.name = name.trim();
-    if (phone !== undefined) $set.phone = phone.trim();
+    if (phone !== undefined) $set.phone = normalizePhone(phone);
     if (role !== undefined) $set.role = role;
     if (merchant_id !== undefined) $set.merchant_id = merchant_id;
 
@@ -329,11 +336,13 @@ exports.updateUser = async (req, res) => {
     if (!updatedUser) return res.status(404).json({ success: false, error: "User not found" });
 
     if (phone !== undefined || name !== undefined || role !== undefined) {
-      if (oldUser.phone !== updatedUser.phone) {
+      const oldNorm = normalizePhone(oldUser.phone);
+      const newNorm = normalizePhone(updatedUser.phone);
+      if (oldNorm !== newNorm) {
         // Recalculate metrics for the old phone as it no longer has these orders
-        await syncMerchantMetricsForPhone(oldUser.phone);
+        await syncMerchantMetricsForPhone(oldNorm);
       }
-      await syncMerchantMetricsForPhone(updatedUser.phone, updatedUser.name, updatedUser.role);
+      await syncMerchantMetricsForPhone(newNorm, updatedUser.name, updatedUser.role);
     }
 
     const finalUser = await merchantUsersCol.findOne({ _id });
@@ -375,13 +384,13 @@ exports.getUserAnalytics = async (req, res) => {
     const user = await merchantUsersCol.findOne({ _id });
     if (!user) return res.status(404).json({ success: false, error: "User not found" });
 
-    const phone = user.phone;
+    const normalizedPhone = normalizePhone(user.phone);
 
     // Query orders as sender and receiver in parallel
     const [asSender, asReceiver] = await Promise.all([
-      ordersCol.find({ sender_phone: { $regex: phone.replace(/^\+/, "\\+"), $options: "i" } })
+      ordersCol.find({ sender_phone: normalizedPhone })
         .sort({ createdAt: -1 }).limit(200).toArray(),
-      ordersCol.find({ receiver_phone: { $regex: phone.replace(/^\+/, "\\+"), $options: "i" } })
+      ordersCol.find({ receiver_phone: normalizedPhone })
         .sort({ createdAt: -1 }).limit(200).toArray(),
     ]);
 
@@ -454,63 +463,65 @@ exports.migrateFromOrders = async (req, res) => {
     // Process both senders and receivers
     for (const order of orders) {
       // Process sender
-      if (order.sender_phone && order.sender_phone.trim()) {
-        const phone = order.sender_phone.trim();
-        const name = order.username || order.user_name || order.sender_name || "Unknown User";
-        const createdAt = order.createdAt || order.timestamp || new Date();
+      if (order.sender_phone) {
+        const phone = normalizePhone(order.sender_phone);
+        if (phone) {
+          const name = order.username || order.user_name || order.sender_name || "Unknown User";
+          const createdAt = order.createdAt || order.timestamp || new Date();
 
-        if (!userMap.has(phone)) {
-          userMap.set(phone, {
-            name,
-            phone,
-            role: "sender",
-            created_at: new Date(createdAt),
-            orders: [order]
-          });
-        } else {
-          const existing = userMap.get(phone);
-          existing.orders.push(order);
-          if (existing.name === "Unknown User" && name !== "Unknown User") {
-            existing.name = name;
-          }
-          const currentOrderDate = new Date(createdAt);
-          if (currentOrderDate < existing.created_at) {
-            existing.created_at = currentOrderDate;
-          }
-          // Upgrade role if user is also a receiver
-          if (existing.role === "sender") {
-            existing.role = "sender";
+          if (!userMap.has(phone)) {
+            userMap.set(phone, {
+              name,
+              phone,
+              role: "sender",
+              created_at: new Date(createdAt),
+              orders: [order]
+            });
+          } else {
+            const existing = userMap.get(phone);
+            existing.orders.push(order);
+            if (existing.name === "Unknown User" && name !== "Unknown User") {
+              existing.name = name;
+            }
+            const currentOrderDate = new Date(createdAt);
+            if (currentOrderDate < existing.created_at) {
+              existing.created_at = currentOrderDate;
+            }
+            if (existing.role === "sender") {
+              existing.role = "sender";
+            }
           }
         }
       }
 
       // Process receiver
-      if (order.receiver_phone && order.receiver_phone.trim()) {
-        const phone = order.receiver_phone.trim();
-        const name = order.receiver_name || "Unknown User";
-        const createdAt = order.createdAt || order.timestamp || new Date();
+      if (order.receiver_phone) {
+        const phone = normalizePhone(order.receiver_phone);
+        if (phone) {
+          const name = order.receiver_name || "Unknown User";
+          const createdAt = order.createdAt || order.timestamp || new Date();
 
-        if (!userMap.has(phone)) {
-          userMap.set(phone, {
-            name,
-            phone,
-            role: "receiver",
-            created_at: new Date(createdAt),
-            orders: [order]
-          });
-        } else {
-          const existing = userMap.get(phone);
-          existing.orders.push(order);
-          if (existing.name === "Unknown User" && name !== "Unknown User") {
-            existing.name = name;
-          }
-          const currentOrderDate = new Date(createdAt);
-          if (currentOrderDate < existing.created_at) {
-            existing.created_at = currentOrderDate;
-          }
-          // Upgrade to "both" if user is both sender and receiver
-          if (existing.role === "sender") {
-            existing.role = "both";
+          if (!userMap.has(phone)) {
+            userMap.set(phone, {
+              name,
+              phone,
+              role: "receiver",
+              created_at: new Date(createdAt),
+              orders: [order]
+            });
+          } else {
+            const existing = userMap.get(phone);
+            existing.orders.push(order);
+            if (existing.name === "Unknown User" && name !== "Unknown User") {
+              existing.name = name;
+            }
+            const currentOrderDate = new Date(createdAt);
+            if (currentOrderDate < existing.created_at) {
+              existing.created_at = currentOrderDate;
+            }
+            if (existing.role === "sender") {
+              existing.role = "both";
+            }
           }
         }
       }
@@ -539,7 +550,7 @@ exports.migrateFromOrders = async (req, res) => {
       });
 
       // Filter sender-only orders for metrics calculation
-      const senderOrders = uOrders.filter(o => o.sender_phone && o.sender_phone.trim() === phone);
+      const senderOrders = uOrders.filter(o => o.sender_phone && normalizePhone(o.sender_phone) === phone);
       const metrics = calculateMerchantMetrics({
         phone: userInfo.phone,
         created_at: userInfo.created_at,
@@ -584,6 +595,7 @@ exports.migrateFromOrders = async (req, res) => {
         category: "",
         location: "",
         sales_agent_id: "",
+        user_source: "existing_user", // Mark as existing user from orders
         created_at: userInfo.created_at,
         created_by: req.user?.email || "hr_migration",
         merchant_status: metrics.merchant_status,
@@ -615,8 +627,7 @@ exports.migrateFromOrders = async (req, res) => {
 
 // ── HELPER: Sync and recalculate metrics for a single merchant phone ───────────
 const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = null) => {
-  if (!phone) return null;
-  const normalizedPhone = phone.trim();
+  const normalizedPhone = normalizePhone(phone);
   if (!normalizedPhone) return null;
 
   const { merchantUsersCol, ordersCol } = collections;
@@ -625,8 +636,8 @@ const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = nu
   let merchant = await merchantUsersCol.findOne({ phone: normalizedPhone });
 
   // 2. Fetch all orders for this phone
-  const asSender = await ordersCol.find({ sender_phone: { $regex: normalizedPhone.replace(/^\+/, "\\+"), $options: "i" } }).toArray();
-  const asReceiver = await ordersCol.find({ receiver_phone: { $regex: normalizedPhone.replace(/^\+/, "\\+"), $options: "i" } }).toArray();
+  const asSender = await ordersCol.find({ sender_phone: normalizedPhone }).toArray();
+  const asReceiver = await ordersCol.find({ receiver_phone: normalizedPhone }).toArray();
 
   // Determine role dynamically based on order participation
   let role = roleHint || (merchant ? merchant.role : "sender");
@@ -686,6 +697,7 @@ const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = nu
       category: "",
       location: "",
       sales_agent_id: "",
+      user_source: "existing_user", // Auto-created from orders (live sync)
       merchant_status: metrics.merchant_status,
       merchant_type: metrics.merchant_type,
       registration_date: metrics.registration_date ? new Date(metrics.registration_date) : new Date(),
