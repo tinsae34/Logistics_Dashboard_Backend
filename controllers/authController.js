@@ -100,3 +100,100 @@ exports.traditionalLogin = async (req, res) => {
 exports.getMe = async (req, res) => {
   res.json({ user: req.user });
 };
+
+// ── HR User Management (admin-only) ──────────────────────────────────────────
+
+exports.createHrUser = async (req, res) => {
+  try {
+    const bcrypt = require("bcryptjs");
+    const { name, email, password, sales_agent_id } = req.body;
+    const { usersCol } = collections;
+
+    if (!name || !email || !password) {
+      return res.status(400).json({ error: "name, email and password are required" });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
+
+    const existing = await usersCol.findOne({ email: email.toLowerCase() });
+    if (existing) {
+      return res.status(409).json({ error: "A user with this email already exists" });
+    }
+
+    const hashed = await bcrypt.hash(password, 10);
+    const newUser = {
+      name,
+      email: email.toLowerCase(),
+      password: hashed,
+      role: "hr",
+      sales_agent_id: sales_agent_id || "",
+      createdAt: new Date(),
+      created_by: req.user?.userId || null,
+    };
+
+    const result = await usersCol.insertOne(newUser);
+    newUser._id = result.insertedId;
+    const { password: _pw, ...safeUser } = newUser;
+    res.status(201).json({ success: true, user: safeUser });
+  } catch (error) {
+    console.error("createHrUser error:", error);
+    res.status(500).json({ error: "Failed to create HR user" });
+  }
+};
+
+exports.listHrUsers = async (req, res) => {
+  try {
+    const { usersCol } = collections;
+    const hrUsers = await usersCol
+      .find({ role: "hr" }, { projection: { password: 0 } })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.json({ users: hrUsers });
+  } catch (error) {
+    console.error("listHrUsers error:", error);
+    res.status(500).json({ error: "Failed to fetch HR users" });
+  }
+};
+
+exports.deleteHrUser = async (req, res) => {
+  try {
+    const { ObjectId } = require("mongodb");
+    const { usersCol } = collections;
+    const result = await usersCol.deleteOne({ _id: new ObjectId(req.params.id), role: "hr" });
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: "HR user not found" });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error("deleteHrUser error:", error);
+    res.status(500).json({ error: "Failed to delete HR user" });
+  }
+};
+
+exports.resetHrPassword = async (req, res) => {
+  try {
+    const bcrypt = require("bcryptjs");
+    const { ObjectId } = require("mongodb");
+    const { usersCol } = collections;
+    const { password } = req.body;
+
+    if (!password || password.length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
+
+    const hashed = await bcrypt.hash(password, 10);
+    const result = await usersCol.updateOne(
+      { _id: new ObjectId(req.params.id), role: "hr" },
+      { $set: { password: hashed, passwordResetAt: new Date(), resetBy: req.user?.userId } }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ error: "HR user not found" });
+    }
+    res.json({ success: true, message: "Password reset successfully" });
+  } catch (error) {
+    console.error("resetHrPassword error:", error);
+    res.status(500).json({ error: "Failed to reset password" });
+  }
+};
