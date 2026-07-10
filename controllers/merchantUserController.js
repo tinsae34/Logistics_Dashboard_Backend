@@ -26,8 +26,15 @@ function calculateMerchantMetrics(merchant, orders = []) {
   const now = new Date();
   const threeMonthsAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000); // 90 days
 
-  // Filter completed/delivered orders
-  const completedOrders = orders.filter(
+  // Sort orders chronologically (oldest first) to properly detect gaps
+  const sortedOrders = [...orders].sort((a, b) => {
+    const dateA = new Date(a.createdAt || a.timestamp || 0);
+    const dateB = new Date(b.createdAt || b.timestamp || 0);
+    return dateA - dateB; // Ascending order (oldest first)
+  });
+
+  // Filter completed/delivered orders (maintain chronological order)
+  const completedOrders = sortedOrders.filter(
     o => o.status === "successful" || o.status === "delivered"
   );
 
@@ -67,16 +74,36 @@ function calculateMerchantMetrics(merchant, orders = []) {
     ? new Date(merchant.registration_date)
     : new Date(merchant.created_at || now);
 
-  if (orders.length > 0) {
+  if (sortedOrders.length > 0) {
     const lastOrderDateObj = new Date(last_order_date);
 
     // Check if merchant is currently dormant (no orders in 90 days)
     if (lastOrderDateObj < threeMonthsAgo) {
       status = "Dormant";
-      // Classify dormant merchants based on registration age
-      if (regDate < threeMonthsAgo) {
+
+      // For dormant merchants, check their historical activity pattern
+      // Find reactivation events to determine if they were a reactivated merchant
+      let hadReactivation = false;
+      for (let i = 0; i < sortedOrders.length; i++) {
+        const currentOrderDate = new Date(sortedOrders[i].createdAt || sortedOrders[i].timestamp);
+        const prevDate = i === 0 ? regDate : new Date(sortedOrders[i - 1].createdAt || sortedOrders[i - 1].timestamp);
+        const gapMs = currentOrderDate.getTime() - prevDate.getTime();
+        const gapDays = gapMs / (1000 * 60 * 60 * 24);
+        if (gapDays >= 90) {
+          hadReactivation = true;
+          break;
+        }
+      }
+
+      // Classify dormant merchants based on their activity history
+      if (hadReactivation) {
+        // They had reactivated before, now dormant again
+        type = "Reactivated Merchant";
+      } else if (regDate < threeMonthsAgo) {
+        // Old registration, no gaps, now dormant
         type = "Historical Merchant";
       } else {
+        // Recent registration, now dormant
         type = "New Merchant";
       }
     } else {
@@ -85,9 +112,9 @@ function calculateMerchantMetrics(merchant, orders = []) {
       let lastReactivationTime = null;
       let reactivationOrderIndex = -1;
 
-      for (let i = 0; i < orders.length; i++) {
-        const currentOrderDate = new Date(orders[i].createdAt || orders[i].timestamp);
-        const prevDate = i === 0 ? regDate : new Date(orders[i - 1].createdAt || orders[i - 1].timestamp);
+      for (let i = 0; i < sortedOrders.length; i++) {
+        const currentOrderDate = new Date(sortedOrders[i].createdAt || sortedOrders[i].timestamp);
+        const prevDate = i === 0 ? regDate : new Date(sortedOrders[i - 1].createdAt || sortedOrders[i - 1].timestamp);
 
         const gapMs = currentOrderDate.getTime() - prevDate.getTime();
         const gapDays = gapMs / (1000 * 60 * 60 * 24);
@@ -104,7 +131,7 @@ function calculateMerchantMetrics(merchant, orders = []) {
         type = "Reactivated Merchant";
 
         // Check if the last reactivation is their most recent activity
-        const ordersAfterReactivation = orders.length - reactivationOrderIndex;
+        const ordersAfterReactivation = sortedOrders.length - reactivationOrderIndex;
         if (ordersAfterReactivation === 1) {
           // Just reactivated with first order after gap
           status = "Reactivated (First Order Completed)";
@@ -114,7 +141,7 @@ function calculateMerchantMetrics(merchant, orders = []) {
         }
       } else {
         // No reactivation gaps - continuous activity
-        if (orders.length === 1) {
+        if (sortedOrders.length === 1) {
           status = "Activated";
         } else {
           status = "Active";
