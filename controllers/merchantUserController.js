@@ -73,8 +73,12 @@ function calculateMerchantMetrics(merchant, orders = []) {
     // Check if merchant is currently dormant (no orders in 90 days)
     if (lastOrderDateObj < threeMonthsAgo) {
       status = "Dormant";
-      // Preserve type - dormant merchants keep their historical classification
-      // Don't override manually set types
+      // Classify dormant merchants based on registration age
+      if (regDate < threeMonthsAgo) {
+        type = "Historical Merchant";
+      } else {
+        type = "New Merchant";
+      }
     } else {
       // Find reactivation events (90+ day gaps between orders)
       let hasReactivation = false;
