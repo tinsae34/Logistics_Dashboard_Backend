@@ -136,25 +136,19 @@ function calculateMerchantMetrics(merchant, orders = []) {
       type = "New Merchant";
     }
   }
-  if (regDate < threeMonthsAgo) {
-    type = "Historical Merchant";
-  } else {
-    type = "New Merchant";
-  }
-}
 
-return {
-  ...merchant,
-  _id: String(merchant._id),
-  merchant_status: status,
-  merchant_type: type,
-  registration_date: merchant.registration_date || merchant.created_at || null,
-  reactivation_date,
-  activation_date,
-  total_deliveries,
-  total_revenue,
-  last_delivery_date,
-};
+  return {
+    ...merchant,
+    _id: String(merchant._id),
+    merchant_status: status,
+    merchant_type: type,
+    registration_date: merchant.registration_date || merchant.created_at || null,
+    reactivation_date,
+    activation_date,
+    total_deliveries,
+    total_revenue,
+    last_delivery_date,
+  };
 }
 
 // ── GET /api/merchant-users ──────────────────────────────────────────────────
