@@ -69,12 +69,17 @@ function calculateMerchantMetrics(merchant, orders = []) {
 
   if (orders.length > 0) {
     const lastOrderDateObj = new Date(last_order_date);
+
+    // Check if merchant is currently dormant (no orders in 90 days)
     if (lastOrderDateObj < threeMonthsAgo) {
       status = "Dormant";
+      // Preserve type - dormant merchants keep their historical classification
+      // Don't override manually set types
     } else {
-      // Find reactivation events
+      // Find reactivation events (90+ day gaps between orders)
       let hasReactivation = false;
       let lastReactivationTime = null;
+      let reactivationOrderIndex = -1;
 
       for (let i = 0; i < orders.length; i++) {
         const currentOrderDate = new Date(orders[i].createdAt || orders[i].timestamp);
@@ -86,26 +91,32 @@ function calculateMerchantMetrics(merchant, orders = []) {
         if (gapDays >= 90) {
           hasReactivation = true;
           lastReactivationTime = currentOrderDate;
+          reactivationOrderIndex = i;
         }
       }
 
       if (hasReactivation) {
         reactivation_date = lastReactivationTime;
-        const lastOrderDateObj = new Date(lastOrder.createdAt || lastOrder.timestamp);
-        if (lastOrderDateObj.getTime() === lastReactivationTime.getTime()) {
+        type = "Reactivated Merchant";
+
+        // Check if the last reactivation is their most recent activity
+        const ordersAfterReactivation = orders.length - reactivationOrderIndex;
+        if (ordersAfterReactivation === 1) {
+          // Just reactivated with first order after gap
           status = "Reactivated (First Order Completed)";
-          type = "Reactivated Merchant";
         } else {
+          // Has multiple orders after reactivation
           status = "Active";
-          type = "Reactivated Merchant";
         }
       } else {
+        // No reactivation gaps - continuous activity
         if (orders.length === 1) {
           status = "Activated";
         } else {
           status = "Active";
         }
 
+        // Classify based on registration date
         if (regDate < threeMonthsAgo) {
           type = "Historical Merchant";
         } else {
@@ -114,29 +125,36 @@ function calculateMerchantMetrics(merchant, orders = []) {
       }
     }
   } else {
-    // No orders
+    // No orders - preserve manual status if appropriate
     if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
       status = "Not Contacted";
     }
+    // Classify type based on registration age
     if (regDate < threeMonthsAgo) {
       type = "Historical Merchant";
     } else {
       type = "New Merchant";
     }
   }
+  if (regDate < threeMonthsAgo) {
+    type = "Historical Merchant";
+  } else {
+    type = "New Merchant";
+  }
+}
 
-  return {
-    ...merchant,
-    _id: String(merchant._id),
-    merchant_status: status,
-    merchant_type: type,
-    registration_date: merchant.registration_date || merchant.created_at || null,
-    reactivation_date,
-    activation_date,
-    total_deliveries,
-    total_revenue,
-    last_delivery_date,
-  };
+return {
+  ...merchant,
+  _id: String(merchant._id),
+  merchant_status: status,
+  merchant_type: type,
+  registration_date: merchant.registration_date || merchant.created_at || null,
+  reactivation_date,
+  activation_date,
+  total_deliveries,
+  total_revenue,
+  last_delivery_date,
+};
 }
 
 // ── GET /api/merchant-users ──────────────────────────────────────────────────
