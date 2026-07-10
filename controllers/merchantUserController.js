@@ -34,10 +34,19 @@ function calculateMerchantMetrics(merchant, orders = []) {
   const total_deliveries = completedOrders.length;
   const total_revenue = completedOrders.reduce((sum, o) => sum + (Number(o.price) || 0), 0);
 
-  const lastDeliveryOrder = completedOrders[completedOrders.length - 1];
-  const last_delivery_date = lastDeliveryOrder
-    ? (lastDeliveryOrder.createdAt || lastDeliveryOrder.timestamp)
-    : null;
+  // Find the most recent delivery completion date
+  // Use completed_at if available (actual delivery time), fallback to createdAt
+  let last_delivery_date = null;
+  if (completedOrders.length > 0) {
+    // Sort by completion date to get the most recent
+    const sortedByCompletion = [...completedOrders].sort((a, b) => {
+      const dateA = new Date(a.completed_at || a.createdAt || a.timestamp || 0);
+      const dateB = new Date(b.completed_at || b.createdAt || b.timestamp || 0);
+      return dateB - dateA; // Descending order (newest first)
+    });
+    const mostRecentDelivery = sortedByCompletion[0];
+    last_delivery_date = mostRecentDelivery.completed_at || mostRecentDelivery.createdAt || mostRecentDelivery.timestamp;
+  }
 
   const firstCompletedOrder = completedOrders[0];
   const activation_date = firstCompletedOrder
