@@ -341,6 +341,10 @@ exports.updateUser = async (req, res) => {
     const updatedUser = result.value || result;
     if (!updatedUser) return res.status(404).json({ success: false, error: "User not found" });
 
+    // Determine if we should preserve manually set status
+    // If merchant_status or merchant_type was explicitly changed in this update, preserve it
+    const statusWasManuallyChanged = merchant_status !== undefined || merchant_type !== undefined;
+
     if (phone !== undefined || name !== undefined || role !== undefined) {
       const oldNorm = normalizePhone(oldUser.phone);
       const newNorm = normalizePhone(updatedUser.phone);
@@ -348,7 +352,8 @@ exports.updateUser = async (req, res) => {
         // Recalculate metrics for the old phone as it no longer has these orders
         await syncMerchantMetricsForPhone(oldNorm);
       }
-      await syncMerchantMetricsForPhone(newNorm, updatedUser.name, updatedUser.role);
+      // Pass preserveManualStatus=true if status was manually changed
+      await syncMerchantMetricsForPhone(newNorm, updatedUser.name, updatedUser.role, statusWasManuallyChanged);
     }
 
     const finalUser = await merchantUsersCol.findOne({ _id });
@@ -632,7 +637,7 @@ exports.migrateFromOrders = async (req, res) => {
 };
 
 // ── HELPER: Sync and recalculate metrics for a single merchant phone ───────────
-const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = null) => {
+const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = null, preserveManualStatus = false) => {
   const normalizedPhone = normalizePhone(phone);
   if (!normalizedPhone) return null;
 
@@ -674,22 +679,27 @@ const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = nu
 
   if (merchant) {
     // Update existing merchant document
+    const updateFields = {
+      role,
+      registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
+      activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
+      reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
+      total_deliveries: metrics.total_deliveries,
+      total_revenue: metrics.total_revenue,
+      last_delivery_date: metrics.last_delivery_date ? new Date(metrics.last_delivery_date) : null,
+      updated_at: new Date()
+    };
+
+    // Only update status/type if preserveManualStatus is false
+    // This allows HR to manually override status without auto-calculation interference
+    if (!preserveManualStatus) {
+      updateFields.merchant_status = metrics.merchant_status;
+      updateFields.merchant_type = metrics.merchant_type;
+    }
+
     await merchantUsersCol.updateOne(
       { _id: merchant._id },
-      {
-        $set: {
-          role,
-          merchant_status: metrics.merchant_status,
-          merchant_type: metrics.merchant_type,
-          registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
-          activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
-          reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
-          total_deliveries: metrics.total_deliveries,
-          total_revenue: metrics.total_revenue,
-          last_delivery_date: metrics.last_delivery_date ? new Date(metrics.last_delivery_date) : null,
-          updated_at: new Date()
-        }
-      }
+      { $set: updateFields }
     );
   } else {
     // Automatically create new merchant user (Live Registration)
