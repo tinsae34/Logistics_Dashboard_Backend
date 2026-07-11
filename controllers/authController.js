@@ -23,8 +23,8 @@ exports.googleLogin = async (req, res) => {
       });
     }
 
-    // Role verification: ensure selected access level matches the DB role
-    if (role && role !== user.role) {
+    // Role verification: ensure selected access level matches the DB role (or the user has "all" roles)
+    if (role && role !== user.role && user.role !== "all") {
       return res.status(403).json({
         error: "Access denied. Selected access level does not match your registered role."
       });
@@ -36,14 +36,16 @@ exports.googleLogin = async (req, res) => {
       { $set: { lastLogin: new Date(), googleId, picture, name: user.name || name } }
     );
 
-    // Role is always taken from DB — never from the request
+    // If user has "all" role, sign token with the requested role. Otherwise, use stored role.
+    const finalRole = (user.role === "all" && ["admin", "hr", "call-center"].includes(role)) ? role : user.role;
+
     const token = jwt.sign(
-      { userId: user._id, email: user.email, role: user.role },
+      { userId: user._id, email: user.email, role: finalRole },
       process.env.JWT_SECRET,
       { expiresIn: "24h" }
     );
 
-    res.json({ success: true, token, user: { ...user, _id: String(user._id) } });
+    res.json({ success: true, token, user: { ...user, _id: String(user._id), role: finalRole } });
   } catch (error) {
     console.error("Auth Error:", error);
     res.status(401).json({ error: "Authentication failed" });
@@ -63,8 +65,8 @@ exports.traditionalLogin = async (req, res) => {
       return res.status(401).json({ error: "Invalid credentials" });
     }
 
-    // Role verification: ensure selected access level matches the DB role
-    if (role && role !== user.role) {
+    // Role verification: ensure selected access level matches the DB role (or the user has "all" roles)
+    if (role && role !== user.role && user.role !== "all") {
       return res.status(403).json({
         error: "Access denied. Selected access level does not match your registered role."
       });
@@ -76,16 +78,19 @@ exports.traditionalLogin = async (req, res) => {
       return res.status(401).json({ error: "Invalid credentials" });
     }
 
-    // Role is always taken from DB — the 'role' field from request is ignored
+    // Update last login
     await usersCol.updateOne({ _id: user._id }, { $set: { lastLogin: new Date() } });
 
+    // If user has "all" role, sign token with the requested role. Otherwise, use stored role.
+    const finalRole = (user.role === "all" && ["admin", "hr", "call-center"].includes(role)) ? role : user.role;
+
     const token = jwt.sign(
-      { userId: user._id, email: user.email, role: user.role },
+      { userId: user._id, email: user.email, role: finalRole },
       process.env.JWT_SECRET,
       { expiresIn: "24h" }
     );
 
-    res.json({ success: true, token, user: { ...user, _id: String(user._id), password: undefined } });
+    res.json({ success: true, token, user: { ...user, _id: String(user._id), role: finalRole, password: undefined } });
   } catch (error) {
     console.error("traditionalLogin error:", error);
     res.status(500).json({ error: "Login failed" });
@@ -96,7 +101,7 @@ exports.getMe = async (req, res) => {
   res.json({ user: req.user });
 };
 
-// ── HR User Management (admin-only) ──────────────────────────────────────────
+// ── Dashboard User Management (admin-only) ───────────────────────────────────
 
 exports.createHrUser = async (req, res) => {
   try {
@@ -111,7 +116,7 @@ exports.createHrUser = async (req, res) => {
       return res.status(400).json({ error: "Password must be at least 6 characters" });
     }
 
-    const targetRole = (role && ["admin", "hr", "call-center"].includes(role)) ? role : "hr";
+    const targetRole = (role && ["admin", "hr", "call-center", "all"].includes(role)) ? role : "hr";
 
     const existing = await usersCol.findOne({ email: email.toLowerCase() });
     if (existing) {
@@ -143,7 +148,7 @@ exports.listHrUsers = async (req, res) => {
   try {
     const { usersCol } = collections;
     const hrUsers = await usersCol
-      .find({ role: { $in: ["admin", "hr", "call-center"] } }, { projection: { password: 0 } })
+      .find({ role: { $in: ["admin", "hr", "call-center", "all"] } }, { projection: { password: 0 } })
       .sort({ createdAt: -1 })
       .toArray();
     res.json({ users: hrUsers });
@@ -159,7 +164,7 @@ exports.deleteHrUser = async (req, res) => {
     const { usersCol } = collections;
     const result = await usersCol.deleteOne({
       _id: new ObjectId(req.params.id),
-      role: { $in: ["admin", "hr", "call-center"] }
+      role: { $in: ["admin", "hr", "call-center", "all"] }
     });
     if (result.deletedCount === 0) {
       return res.status(404).json({ error: "Dashboard user not found" });
@@ -186,7 +191,7 @@ exports.resetHrPassword = async (req, res) => {
     const result = await usersCol.updateOne(
       {
         _id: new ObjectId(req.params.id),
-        role: { $in: ["admin", "hr", "call-center"] }
+        role: { $in: ["admin", "hr", "call-center", "all"] }
       },
       { $set: { password: hashed, passwordResetAt: new Date(), resetBy: req.user?.userId } }
     );
