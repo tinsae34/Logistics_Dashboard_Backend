@@ -6,7 +6,7 @@ const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 exports.googleLogin = async (req, res) => {
   try {
-    const { credential } = req.body;
+    const { credential, role } = req.body;
     const ticket = await client.verifyIdToken({
       idToken: credential,
       audience: process.env.GOOGLE_CLIENT_ID,
@@ -20,6 +20,13 @@ exports.googleLogin = async (req, res) => {
     if (!user) {
       return res.status(403).json({
         error: "Access denied. Your account is not registered in this system. Contact your admin."
+      });
+    }
+
+    // Role verification: ensure selected access level matches the DB role
+    if (role && role !== user.role) {
+      return res.status(403).json({
+        error: "Access denied. Selected access level does not match your registered role."
       });
     }
 
@@ -45,7 +52,7 @@ exports.googleLogin = async (req, res) => {
 
 exports.traditionalLogin = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, role } = req.body;
     const { usersCol } = collections;
     const bcrypt = require("bcryptjs");
 
@@ -54,6 +61,13 @@ exports.traditionalLogin = async (req, res) => {
     if (!user) {
       // Return a generic error to avoid email enumeration
       return res.status(401).json({ error: "Invalid credentials" });
+    }
+
+    // Role verification: ensure selected access level matches the DB role
+    if (role && role !== user.role) {
+      return res.status(403).json({
+        error: "Access denied. Selected access level does not match your registered role."
+      });
     }
 
     // Verify password
