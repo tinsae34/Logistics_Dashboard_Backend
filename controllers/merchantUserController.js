@@ -24,13 +24,16 @@ function generateMerchantId(role) {
 function calculateMerchantMetrics(merchant, orders = []) {
   if (!merchant) return null;
   const now = new Date();
-  const threeMonthsAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000); // 90 days
+  // Merchant Type threshold: 1 month (30 days) — new vs historical
+  const oneMonthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  // Dormant threshold: 6 months of no SUCCESSFUL orders
+  const sixMonthsAgo = new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000);
 
-  // Sort orders chronologically (oldest first) to properly detect gaps
+  // Sort ALL orders chronologically (oldest first)
   const sortedOrders = [...orders].sort((a, b) => {
     const dateA = new Date(a.createdAt || a.timestamp || 0);
     const dateB = new Date(b.createdAt || b.timestamp || 0);
-    return dateA - dateB; // Ascending order (oldest first)
+    return dateA - dateB;
   });
 
   // Filter completed/delivered orders (maintain chronological order)
@@ -41,15 +44,13 @@ function calculateMerchantMetrics(merchant, orders = []) {
   const total_deliveries = completedOrders.length;
   const total_revenue = completedOrders.reduce((sum, o) => sum + (Number(o.price) || 0), 0);
 
-  // Find the most recent delivery completion date
-  // Use completed_at if available (actual delivery time), fallback to createdAt
+  // Find the most recent SUCCESSFUL delivery date
   let last_delivery_date = null;
   if (completedOrders.length > 0) {
-    // Sort by completion date to get the most recent
     const sortedByCompletion = [...completedOrders].sort((a, b) => {
       const dateA = new Date(a.completed_at || a.createdAt || a.timestamp || 0);
       const dateB = new Date(b.completed_at || b.createdAt || b.timestamp || 0);
-      return dateB - dateA; // Descending order (newest first)
+      return dateB - dateA; // newest first
     });
     const mostRecentDelivery = sortedByCompletion[0];
     last_delivery_date = mostRecentDelivery.completed_at || mostRecentDelivery.createdAt || mostRecentDelivery.timestamp;
@@ -58,11 +59,6 @@ function calculateMerchantMetrics(merchant, orders = []) {
   const firstCompletedOrder = completedOrders[0];
   const activation_date = firstCompletedOrder
     ? (firstCompletedOrder.createdAt || firstCompletedOrder.timestamp)
-    : null;
-
-  const lastOrder = orders[orders.length - 1];
-  const last_order_date = lastOrder
-    ? (lastOrder.createdAt || lastOrder.timestamp)
     : null;
 
   // Default to stored values
@@ -74,55 +70,47 @@ function calculateMerchantMetrics(merchant, orders = []) {
     ? new Date(merchant.registration_date)
     : new Date(merchant.created_at || now);
 
-  if (sortedOrders.length > 0) {
-    const lastOrderDateObj = new Date(last_order_date);
+  // ── Merchant Type: based on registration date ─────────────────────────────
+  // New Merchant  → registered within the last month
+  // Historical Merchant → registered more than 1 month ago
+  if (regDate >= oneMonthAgo) {
+    type = "New Merchant";
+  } else {
+    type = "Historical Merchant";
+  }
 
-    // Check if merchant is currently dormant (no orders in 90 days)
-    if (lastOrderDateObj < threeMonthsAgo) {
+  // ── Merchant Status: based on successful order activity ───────────────────
+  if (completedOrders.length === 0) {
+    // No successful orders at all — keep manual pre-sale status
+    if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
+      status = "Not Contacted";
+    }
+  } else {
+    // There are successful orders — determine dormant vs active vs reactivated
+    const mostRecentSuccessDate = new Date(last_delivery_date);
+
+    if (mostRecentSuccessDate < sixMonthsAgo) {
+      // No successful order in the past 6 months → Dormant
       status = "Dormant";
-
-      // For dormant merchants, check their historical activity pattern
-      // Find reactivation events to determine if they were a reactivated merchant
-      let hadReactivation = false;
-      for (let i = 0; i < sortedOrders.length; i++) {
-        const currentOrderDate = new Date(sortedOrders[i].createdAt || sortedOrders[i].timestamp);
-        const prevDate = i === 0 ? regDate : new Date(sortedOrders[i - 1].createdAt || sortedOrders[i - 1].timestamp);
-        const gapMs = currentOrderDate.getTime() - prevDate.getTime();
-        const gapDays = gapMs / (1000 * 60 * 60 * 24);
-        if (gapDays >= 90) {
-          hadReactivation = true;
-          break;
-        }
-      }
-
-      // Classify dormant merchants based on their activity history
-      if (hadReactivation) {
-        // They had reactivated before, now dormant again
-        type = "Reactivated Merchant";
-      } else if (regDate < threeMonthsAgo) {
-        // Old registration, no gaps, now dormant
-        type = "Historical Merchant";
-      } else {
-        // Recent registration, now dormant
-        type = "New Merchant";
-      }
     } else {
-      // Find reactivation events (90+ day gaps between orders)
+      // Has a successful order within the last 6 months — check for reactivation
+      // Reactivation = a successful order came after a 6-month gap of inactivity
       let hasReactivation = false;
       let lastReactivationTime = null;
-      let reactivationOrderIndex = -1;
+      let reactivationCompletedIndex = -1;
 
-      for (let i = 0; i < sortedOrders.length; i++) {
-        const currentOrderDate = new Date(sortedOrders[i].createdAt || sortedOrders[i].timestamp);
-        const prevDate = i === 0 ? regDate : new Date(sortedOrders[i - 1].createdAt || sortedOrders[i - 1].timestamp);
+      for (let i = 0; i < completedOrders.length; i++) {
+        const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
+        const prevDate = i === 0
+          ? regDate
+          : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
 
-        const gapMs = currentOrderDate.getTime() - prevDate.getTime();
-        const gapDays = gapMs / (1000 * 60 * 60 * 24);
+        const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
 
-        if (gapDays >= 90) {
+        if (gapDays >= 180) {
           hasReactivation = true;
-          lastReactivationTime = currentOrderDate;
-          reactivationOrderIndex = i;
+          lastReactivationTime = currentDate;
+          reactivationCompletedIndex = i;
         }
       }
 
@@ -130,41 +118,19 @@ function calculateMerchantMetrics(merchant, orders = []) {
         reactivation_date = lastReactivationTime;
         type = "Reactivated Merchant";
 
-        // Check if the last reactivation is their most recent activity
-        const ordersAfterReactivation = sortedOrders.length - reactivationOrderIndex;
-        if (ordersAfterReactivation === 1) {
-          // Just reactivated with first order after gap
-          status = "Reactivated (First Order Completed)";
-        } else {
-          // Has multiple orders after reactivation
+        // Count successful orders AFTER the last reactivation point
+        const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
+        // successfulAfterReactivation === 1 means only the reactivating order itself
+        // Becomes "Active" after the 3rd successful order post-reactivation (index offset: 1st=1, 2nd=2, 3rd+=3)
+        if (successfulAfterReactivation >= 3) {
           status = "Active";
+        } else {
+          status = "Reactivated";
         }
       } else {
-        // No reactivation gaps - continuous activity
-        if (sortedOrders.length === 1) {
-          status = "Activated";
-        } else {
-          status = "Active";
-        }
-
-        // Classify based on registration date
-        if (regDate < threeMonthsAgo) {
-          type = "Historical Merchant";
-        } else {
-          type = "New Merchant";
-        }
+        // No reactivation gap — normal continuous activity
+        status = "Active";
       }
-    }
-  } else {
-    // No orders - preserve manual status if appropriate
-    if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
-      status = "Not Contacted";
-    }
-    // Classify type based on registration age
-    if (regDate < threeMonthsAgo) {
-      type = "Historical Merchant";
-    } else {
-      type = "New Merchant";
     }
   }
 

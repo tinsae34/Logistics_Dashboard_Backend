@@ -6,18 +6,37 @@ const { normalizePhone } = require("../utils/helpers");
 function calculateMerchantMetrics(merchant, orders = []) {
   if (!merchant) return null;
   const now = new Date();
-  const threeMonthsAgo = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+  // Merchant Type threshold: 1 month (30 days) — new vs historical
+  const oneMonthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  // Dormant threshold: 6 months of no SUCCESSFUL orders
+  const sixMonthsAgo = new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000);
 
-  const completedOrders = orders.filter(
+  // Sort ALL orders chronologically (oldest first)
+  const sortedOrders = [...orders].sort((a, b) => {
+    const dateA = new Date(a.createdAt || a.timestamp || 0);
+    const dateB = new Date(b.createdAt || b.timestamp || 0);
+    return dateA - dateB;
+  });
+
+  // Filter completed/delivered orders (maintain chronological order)
+  const completedOrders = sortedOrders.filter(
     o => o.status === "successful" || o.status === "delivered"
   );
 
   const total_deliveries = completedOrders.length;
   const total_revenue = completedOrders.reduce((sum, o) => sum + (Number(o.price) || 0), 0);
 
-  const lastDeliveryOrder = completedOrders[completedOrders.length - 1];
-  const last_delivery_date = lastDeliveryOrder
-    ? (lastDeliveryOrder.createdAt || lastDeliveryOrder.timestamp) : null;
+  // Find the most recent SUCCESSFUL delivery date
+  let last_delivery_date = null;
+  if (completedOrders.length > 0) {
+    const sortedByCompletion = [...completedOrders].sort((a, b) => {
+      const dateA = new Date(a.completed_at || a.createdAt || a.timestamp || 0);
+      const dateB = new Date(b.completed_at || b.createdAt || b.timestamp || 0);
+      return dateB - dateA; // newest first
+    });
+    const mostRecentDelivery = sortedByCompletion[0];
+    last_delivery_date = mostRecentDelivery.completed_at || mostRecentDelivery.createdAt || mostRecentDelivery.timestamp;
+  }
 
   const firstCompletedOrder = completedOrders[0];
   const activation_date = firstCompletedOrder
@@ -31,40 +50,67 @@ function calculateMerchantMetrics(merchant, orders = []) {
     ? new Date(merchant.registration_date)
     : new Date(merchant.created_at || now);
 
-  if (orders.length > 0) {
-    const lastOrder = orders[orders.length - 1];
-    const lastOrderDateObj = new Date(lastOrder.createdAt || lastOrder.timestamp);
-    if (lastOrderDateObj < threeMonthsAgo) {
-      status = "Dormant";
-    } else {
-      let hasReactivation = false;
-      let lastReactivationTime = null;
-      for (let i = 0; i < orders.length; i++) {
-        const currentOrderDate = new Date(orders[i].createdAt || orders[i].timestamp);
-        const prevDate = i === 0 ? regDate : new Date(orders[i - 1].createdAt || orders[i - 1].timestamp);
-        const gapDays = (currentOrderDate - prevDate) / (1000 * 60 * 60 * 24);
-        if (gapDays >= 90) {
-          hasReactivation = true;
-          lastReactivationTime = currentOrderDate;
-        }
-      }
-      if (hasReactivation) {
-        reactivation_date = lastReactivationTime;
-        type = "Reactivated Merchant";
-        const lastOrderDate = new Date(lastOrder.createdAt || lastOrder.timestamp);
-        status = lastOrderDate.getTime() === lastReactivationTime.getTime()
-          ? "Reactivated (First Order Completed)"
-          : "Active";
-      } else {
-        status = orders.length === 1 ? "Activated" : "Active";
-        type = regDate < threeMonthsAgo ? "Historical Merchant" : "New Merchant";
-      }
-    }
+  // ── Merchant Type: based on registration date ─────────────────────────────
+  // New Merchant  → registered within the last month
+  // Historical Merchant → registered more than 1 month ago
+  if (regDate >= oneMonthAgo) {
+    type = "New Merchant";
   } else {
+    type = "Historical Merchant";
+  }
+
+  // ── Merchant Status: based on successful order activity ───────────────────
+  if (completedOrders.length === 0) {
+    // No successful orders at all — keep manual pre-sale status
     if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
       status = "Not Contacted";
     }
-    type = regDate < threeMonthsAgo ? "Historical Merchant" : "New Merchant";
+  } else {
+    // There are successful orders — determine dormant vs active vs reactivated
+    const mostRecentSuccessDate = new Date(last_delivery_date);
+
+    if (mostRecentSuccessDate < sixMonthsAgo) {
+      // No successful order in the past 6 months → Dormant
+      status = "Dormant";
+    } else {
+      // Has a successful order within the last 6 months — check for reactivation
+      // Reactivation = a successful order came after a 6-month gap of inactivity
+      let hasReactivation = false;
+      let lastReactivationTime = null;
+      let reactivationCompletedIndex = -1;
+
+      for (let i = 0; i < completedOrders.length; i++) {
+        const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
+        const prevDate = i === 0
+          ? regDate
+          : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
+
+        const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
+
+        if (gapDays >= 180) {
+          hasReactivation = true;
+          lastReactivationTime = currentDate;
+          reactivationCompletedIndex = i;
+        }
+      }
+
+      if (hasReactivation) {
+        reactivation_date = lastReactivationTime;
+        type = "Reactivated Merchant";
+
+        // Count successful orders AFTER the last reactivation point
+        const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
+        // Becomes "Active" after the 3rd successful order post-reactivation
+        if (successfulAfterReactivation >= 3) {
+          status = "Active";
+        } else {
+          status = "Reactivated";
+        }
+      } else {
+        // No reactivation gap — normal continuous activity
+        status = "Active";
+      }
+    }
   }
 
   return {
