@@ -151,7 +151,7 @@ function calculateMerchantMetrics(merchant, orders = []) {
 // ── GET /api/merchant-users ──────────────────────────────────────────────────
 exports.listUsers = async (req, res) => {
   try {
-    const { merchantUsersCol } = collections;
+    const { merchantUsersCol, ordersCol } = collections;
     const {
       search, role, page = 1, limit = 50,
       merchant_id, merchant_type, merchant_status,
@@ -159,26 +159,24 @@ exports.listUsers = async (req, res) => {
       date_type, start_date, end_date
     } = req.query;
 
-    // Build an $and array — each condition is added as a separate clause.
-    // This avoids any $or key conflicts between name-search and date-range filters.
+    // merchant_status and merchant_type are COMPUTED fields (derived from order history).
+    // They must NOT be used as DB-level filters because DB values can be stale.
+    // They are applied in-memory after live recalculation below.
+    const hasComputedFilter =
+      (merchant_status && merchant_status !== "all") ||
+      (merchant_type && merchant_type !== "all");
+
+    // Build DB filter — only stable stored fields, never computed ones
     const andClauses = [];
 
     if (role && role !== "all") andClauses.push({ role });
-
     if (merchant_id) andClauses.push({ merchant_id: { $regex: merchant_id, $options: "i" } });
-
-    if (merchant_type && merchant_type !== "all") andClauses.push({ merchant_type });
-
-    if (merchant_status && merchant_status !== "all") andClauses.push({ merchant_status });
-
     if (sales_agent_id) andClauses.push({ sales_agent_id: { $regex: sales_agent_id, $options: "i" } });
-
     if (location) andClauses.push({ location: { $regex: location, $options: "i" } });
 
     if (phone) {
       const normedPhone = normalizePhone(phone);
-      // Escape regex metacharacters (e.g. the leading '+' in +251...) before using as a $regex pattern
-      const escapedPhone = normedPhone.replace(/[+*?^$()|{}\[\]\\]/g, '\\$&');
+      const escapedPhone = normedPhone.replace(/[+*?^$()|{}[\]\\]/g, "\\$&");
       andClauses.push({ phone: { $regex: escapedPhone, $options: "i" } });
     }
 
@@ -213,52 +211,46 @@ exports.listUsers = async (req, res) => {
       const re = { $regex: search, $options: "i" };
       const normalizedSearch = normalizePhone(search);
       const searchOr = [
-        { name: re },
-        { business_name: re },
-        { phone: re },
-        { merchant_id: re },
-        { category: re },
-        { location: re },
+        { name: re }, { business_name: re }, { phone: re },
+        { merchant_id: re }, { category: re }, { location: re },
         { sales_agent_id: re }
       ];
       if (normalizedSearch && normalizedSearch !== search) {
-        const escapedNorm = normalizedSearch.replace(/[+*?^$()|{}\[\]\\]/g, '\\$&');
+        const escapedNorm = normalizedSearch.replace(/[+*?^$()|{}[\]\\]/g, "\\$&");
         searchOr.push({ phone: { $regex: escapedNorm, $options: "i" } });
       }
       andClauses.push({ $or: searchOr });
     }
 
-    // Compose final filter
-    const filter = andClauses.length === 0 ? {} : andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
+    const dbFilter = andClauses.length === 0 ? {} : andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
 
-    const skip = (Number(page) - 1) * Number(limit);
-    const [users, total, roleCounts] = await Promise.all([
-      merchantUsersCol.find(filter).sort({ total_deliveries: -1, created_at: -1 }).skip(skip).limit(Number(limit)).toArray(),
-      merchantUsersCol.countDocuments(filter),
-      merchantUsersCol.aggregate([
-        { $group: { _id: "$role", count: { $sum: 1 } } }
-      ]).toArray()
-    ]);
+    // ── Fetch + Recalculate ──────────────────────────────────────────────────
+    // When a computed filter is active we must fetch ALL docs matching the DB
+    // filter, recalculate live, apply the computed filter in memory, then paginate.
+    // Without a computed filter we only fetch the requested page.
+    const pageNum = Number(page);
+    const pageSize = Number(limit);
+    const skip = (pageNum - 1) * pageSize;
 
-    const stats = {
-      total: await merchantUsersCol.countDocuments(),
-      senders: 0,
-      receivers: 0,
-      both: 0
-    };
-    roleCounts.forEach(({ _id, count }) => {
-      if (_id === "sender") stats.senders = count;
-      else if (_id === "receiver") stats.receivers = count;
-      else if (_id === "both") stats.both = count;
-    });
+    let allUsers;
+    if (hasComputedFilter) {
+      // Fetch everything matching the DB filter (no pagination yet)
+      allUsers = await merchantUsersCol
+        .find(dbFilter)
+        .sort({ total_deliveries: -1, created_at: -1 })
+        .toArray();
+    } else {
+      allUsers = await merchantUsersCol
+        .find(dbFilter)
+        .sort({ total_deliveries: -1, created_at: -1 })
+        .skip(skip)
+        .limit(pageSize)
+        .toArray();
+    }
 
-    // ── Live-recalculate metrics for this page (batch order fetch) ─────────────
-    // Ensures the list view always matches the detail/analytics view,
-    // even when DB values are stale from rule changes.
-    const { ordersCol } = collections;
-    const phones = users.map(u => (u.phone || "").trim()).filter(Boolean);
-
-    let ordersByPhone = {};
+    // Batch-fetch orders for all fetched users
+    const phones = allUsers.map(u => (u.phone || "").trim()).filter(Boolean);
+    const ordersByPhone = {};
     if (phones.length > 0) {
       const batchOrders = await ordersCol.find(
         { sender_phone: { $in: phones } },
@@ -272,9 +264,10 @@ exports.listUsers = async (req, res) => {
       }
     }
 
-    const cleanedUsers = users.map(u => {
-      const phone = (u.phone || "").trim();
-      const uOrders = phone ? (ordersByPhone[phone] || []) : [];
+    // Recalculate every user's metrics live
+    const recalculated = allUsers.map(u => {
+      const p = (u.phone || "").trim();
+      const uOrders = p ? (ordersByPhone[p] || []) : [];
       const recalc = calculateMerchantMetrics(u, uOrders);
       return {
         ...u,
@@ -289,19 +282,43 @@ exports.listUsers = async (req, res) => {
       };
     });
 
-    // Async back-write stale records so DB-level filters stay accurate over time
+    // Apply computed filters in memory (always accurate, never stale)
+    let filtered = recalculated;
+    if (merchant_status && merchant_status !== "all") {
+      filtered = filtered.filter(u => u.merchant_status === merchant_status);
+    }
+    if (merchant_type && merchant_type !== "all") {
+      filtered = filtered.filter(u => u.merchant_type === merchant_type);
+    }
+
+    // Paginate after in-memory filter (only needed when computed filter is active)
+    const total = hasComputedFilter ? filtered.length : await merchantUsersCol.countDocuments(dbFilter);
+    const pageUsers = hasComputedFilter ? filtered.slice(skip, skip + pageSize) : filtered;
+
+    // Role counts for stats
+    const roleCounts = await merchantUsersCol.aggregate([
+      { $group: { _id: "$role", count: { $sum: 1 } } }
+    ]).toArray();
+    const stats = { total: await merchantUsersCol.countDocuments(), senders: 0, receivers: 0, both: 0 };
+    roleCounts.forEach(({ _id, count }) => {
+      if (_id === "sender") stats.senders = count;
+      else if (_id === "receiver") stats.receivers = count;
+      else if (_id === "both") stats.both = count;
+    });
+
+    // Async back-write stale records so DB-level values converge over time
     setImmediate(async () => {
       try {
         const staleUpdates = [];
-        cleanedUsers.forEach((recalced, i) => {
-          const stored = users[i];
+        recalculated.forEach((recalced, i) => {
+          const stored = allUsers[i];
           if (
             recalced.merchant_status !== stored.merchant_status ||
             recalced.merchant_type !== stored.merchant_type
           ) {
             staleUpdates.push({
               updateOne: {
-                filter: { _id: stored._id },
+                filter: { _id: new ObjectId(stored._id) },
                 update: {
                   $set: {
                     merchant_status: recalced.merchant_status,
@@ -329,9 +346,9 @@ exports.listUsers = async (req, res) => {
 
     res.json({
       success: true,
-      users: cleanedUsers,
+      users: pageUsers,
       total,
-      page: Number(page),
+      page: pageNum,
       stats
     });
   } catch (err) {
