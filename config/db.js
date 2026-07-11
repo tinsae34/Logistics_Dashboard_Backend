@@ -1,6 +1,6 @@
 const { MongoClient } = require("mongodb");
 
-const MONGO_URI = "mongodb://mongo:oBVNFifLpSpPRhPGUkkubXTTSvDkmMJQ@gondola.proxy.rlwy.net:21344";
+const MONGO_URI = process.env.MONGO_URI;
 const ORDERS_DB = process.env.ORDERS_DB || "tolo_delivery";
 const ORDERS_COL = process.env.ORDERS_COL || "deliveries";
 const DRIVERS_DB = process.env.DRIVERS_DB || "tolo_delivery";
