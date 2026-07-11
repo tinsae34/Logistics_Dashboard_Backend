@@ -6,7 +6,7 @@ const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 exports.googleLogin = async (req, res) => {
   try {
-    const { credential, role } = req.body;
+    const { credential } = req.body;
     const ticket = await client.verifyIdToken({
       idToken: credential,
       audience: process.env.GOOGLE_CLIENT_ID,
@@ -15,38 +15,28 @@ exports.googleLogin = async (req, res) => {
     const { email, name, picture, sub: googleId } = ticket.getPayload();
     const { usersCol } = collections;
 
-    let user = await usersCol.findOne({ email: email.toLowerCase() });
-
+    // Only allow pre-existing accounts — no auto-registration
+    const user = await usersCol.findOne({ email: email.toLowerCase() });
     if (!user) {
-      user = {
-        email: email.toLowerCase(),
-        googleId,
-        name,
-        picture,
-        role: role || "call-center",
-        createdAt: new Date(),
-      };
-      const result = await usersCol.insertOne(user);
-      user._id = result.insertedId;
-    } else {
-      const updateData = { lastLogin: new Date() };
-      if (role) {
-        const validRoles = ["call-center", "admin", "hr"];
-        if (validRoles.includes(role)) {
-          updateData.role = role;
-          user.role = role;
-        }
-      }
-      await usersCol.updateOne({ _id: user._id }, { $set: updateData });
+      return res.status(403).json({
+        error: "Access denied. Your account is not registered in this system. Contact your admin."
+      });
     }
 
+    // Update last login & link Google account info if not already linked
+    await usersCol.updateOne(
+      { _id: user._id },
+      { $set: { lastLogin: new Date(), googleId, picture, name: user.name || name } }
+    );
+
+    // Role is always taken from DB — never from the request
     const token = jwt.sign(
       { userId: user._id, email: user.email, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: "24h" }
     );
 
-    res.json({ success: true, token, user });
+    res.json({ success: true, token, user: { ...user, _id: String(user._id) } });
   } catch (error) {
     console.error("Auth Error:", error);
     res.status(401).json({ error: "Authentication failed" });
@@ -55,35 +45,25 @@ exports.googleLogin = async (req, res) => {
 
 exports.traditionalLogin = async (req, res) => {
   try {
-    const { email, password, role } = req.body;
+    const { email, password } = req.body;
     const { usersCol } = collections;
     const bcrypt = require("bcryptjs");
 
-    let user = await usersCol.findOne({ email: email.toLowerCase() });
-
+    // Only allow pre-created accounts — no auto-registration
+    const user = await usersCol.findOne({ email: email.toLowerCase() });
     if (!user) {
-      // Sign up on first login
-      const hashedPassword = await bcrypt.hash(password, 10);
-      user = {
-        email: email.toLowerCase(),
-        password: hashedPassword,
-        role: role || "call-center",
-        createdAt: new Date(),
-      };
-      const result = await usersCol.insertOne(user);
-      user._id = result.insertedId;
-    } else {
-      const isMatch = await bcrypt.compare(password, user.password);
-      if (!isMatch) return res.status(401).json({ error: "Invalid credentials" });
-      
-      if (role && role !== user.role) {
-        const validRoles = ["call-center", "admin", "hr"];
-        if (validRoles.includes(role)) {
-          await usersCol.updateOne({ _id: user._id }, { $set: { role } });
-          user.role = role;
-        }
-      }
+      // Return a generic error to avoid email enumeration
+      return res.status(401).json({ error: "Invalid credentials" });
     }
+
+    // Verify password
+    const isMatch = await bcrypt.compare(password, user.password || "");
+    if (!isMatch) {
+      return res.status(401).json({ error: "Invalid credentials" });
+    }
+
+    // Role is always taken from DB — the 'role' field from request is ignored
+    await usersCol.updateOne({ _id: user._id }, { $set: { lastLogin: new Date() } });
 
     const token = jwt.sign(
       { userId: user._id, email: user.email, role: user.role },
@@ -91,8 +71,9 @@ exports.traditionalLogin = async (req, res) => {
       { expiresIn: "24h" }
     );
 
-    res.json({ success: true, token, user });
+    res.json({ success: true, token, user: { ...user, _id: String(user._id), password: undefined } });
   } catch (error) {
+    console.error("traditionalLogin error:", error);
     res.status(500).json({ error: "Login failed" });
   }
 };
@@ -106,7 +87,7 @@ exports.getMe = async (req, res) => {
 exports.createHrUser = async (req, res) => {
   try {
     const bcrypt = require("bcryptjs");
-    const { name, email, password, sales_agent_id } = req.body;
+    const { name, email, password, sales_agent_id, role } = req.body;
     const { usersCol } = collections;
 
     if (!name || !email || !password) {
@@ -115,6 +96,8 @@ exports.createHrUser = async (req, res) => {
     if (password.length < 6) {
       return res.status(400).json({ error: "Password must be at least 6 characters" });
     }
+
+    const targetRole = (role && ["admin", "hr", "call-center"].includes(role)) ? role : "hr";
 
     const existing = await usersCol.findOne({ email: email.toLowerCase() });
     if (existing) {
@@ -126,7 +109,7 @@ exports.createHrUser = async (req, res) => {
       name,
       email: email.toLowerCase(),
       password: hashed,
-      role: "hr",
+      role: targetRole,
       sales_agent_id: sales_agent_id || "",
       createdAt: new Date(),
       created_by: req.user?.userId || null,
@@ -138,7 +121,7 @@ exports.createHrUser = async (req, res) => {
     res.status(201).json({ success: true, user: safeUser });
   } catch (error) {
     console.error("createHrUser error:", error);
-    res.status(500).json({ error: "Failed to create HR user" });
+    res.status(500).json({ error: "Failed to create dashboard user" });
   }
 };
 
@@ -146,13 +129,13 @@ exports.listHrUsers = async (req, res) => {
   try {
     const { usersCol } = collections;
     const hrUsers = await usersCol
-      .find({ role: "hr" }, { projection: { password: 0 } })
+      .find({ role: { $in: ["admin", "hr", "call-center"] } }, { projection: { password: 0 } })
       .sort({ createdAt: -1 })
       .toArray();
     res.json({ users: hrUsers });
   } catch (error) {
     console.error("listHrUsers error:", error);
-    res.status(500).json({ error: "Failed to fetch HR users" });
+    res.status(500).json({ error: "Failed to fetch dashboard users" });
   }
 };
 
@@ -160,14 +143,17 @@ exports.deleteHrUser = async (req, res) => {
   try {
     const { ObjectId } = require("mongodb");
     const { usersCol } = collections;
-    const result = await usersCol.deleteOne({ _id: new ObjectId(req.params.id), role: "hr" });
+    const result = await usersCol.deleteOne({
+      _id: new ObjectId(req.params.id),
+      role: { $in: ["admin", "hr", "call-center"] }
+    });
     if (result.deletedCount === 0) {
-      return res.status(404).json({ error: "HR user not found" });
+      return res.status(404).json({ error: "Dashboard user not found" });
     }
     res.json({ success: true });
   } catch (error) {
     console.error("deleteHrUser error:", error);
-    res.status(500).json({ error: "Failed to delete HR user" });
+    res.status(500).json({ error: "Failed to delete dashboard user" });
   }
 };
 
@@ -184,12 +170,15 @@ exports.resetHrPassword = async (req, res) => {
 
     const hashed = await bcrypt.hash(password, 10);
     const result = await usersCol.updateOne(
-      { _id: new ObjectId(req.params.id), role: "hr" },
+      {
+        _id: new ObjectId(req.params.id),
+        role: { $in: ["admin", "hr", "call-center"] }
+      },
       { $set: { password: hashed, passwordResetAt: new Date(), resetBy: req.user?.userId } }
     );
 
     if (result.matchedCount === 0) {
-      return res.status(404).json({ error: "HR user not found" });
+      return res.status(404).json({ error: "Dashboard user not found" });
     }
     res.json({ success: true, message: "Password reset successfully" });
   } catch (error) {
