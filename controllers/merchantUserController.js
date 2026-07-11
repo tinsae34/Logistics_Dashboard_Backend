@@ -252,8 +252,80 @@ exports.listUsers = async (req, res) => {
       else if (_id === "both") stats.both = count;
     });
 
-    // Return stored metrics directly (populated by syncMerchantMetricsForPhone)
-    const cleanedUsers = users.map(u => ({ ...u, _id: String(u._id) }));
+    // ── Live-recalculate metrics for this page (batch order fetch) ─────────────
+    // Ensures the list view always matches the detail/analytics view,
+    // even when DB values are stale from rule changes.
+    const { ordersCol } = collections;
+    const phones = users.map(u => (u.phone || "").trim()).filter(Boolean);
+
+    let ordersByPhone = {};
+    if (phones.length > 0) {
+      const batchOrders = await ordersCol.find(
+        { sender_phone: { $in: phones } },
+        { projection: { sender_phone: 1, status: 1, price: 1, createdAt: 1, timestamp: 1, completed_at: 1 } }
+      ).toArray();
+      for (const o of batchOrders) {
+        const p = (o.sender_phone || "").trim();
+        if (!p) continue;
+        if (!ordersByPhone[p]) ordersByPhone[p] = [];
+        ordersByPhone[p].push(o);
+      }
+    }
+
+    const cleanedUsers = users.map(u => {
+      const phone = (u.phone || "").trim();
+      const uOrders = phone ? (ordersByPhone[phone] || []) : [];
+      const recalc = calculateMerchantMetrics(u, uOrders);
+      return {
+        ...u,
+        _id: String(u._id),
+        merchant_status: recalc.merchant_status,
+        merchant_type: recalc.merchant_type,
+        total_deliveries: recalc.total_deliveries,
+        total_revenue: recalc.total_revenue,
+        last_delivery_date: recalc.last_delivery_date,
+        activation_date: recalc.activation_date,
+        reactivation_date: recalc.reactivation_date,
+      };
+    });
+
+    // Async back-write stale records so DB-level filters stay accurate over time
+    setImmediate(async () => {
+      try {
+        const staleUpdates = [];
+        cleanedUsers.forEach((recalced, i) => {
+          const stored = users[i];
+          if (
+            recalced.merchant_status !== stored.merchant_status ||
+            recalced.merchant_type !== stored.merchant_type
+          ) {
+            staleUpdates.push({
+              updateOne: {
+                filter: { _id: stored._id },
+                update: {
+                  $set: {
+                    merchant_status: recalced.merchant_status,
+                    merchant_type: recalced.merchant_type,
+                    total_deliveries: recalced.total_deliveries,
+                    total_revenue: recalced.total_revenue,
+                    last_delivery_date: recalced.last_delivery_date ? new Date(recalced.last_delivery_date) : null,
+                    activation_date: recalced.activation_date ? new Date(recalced.activation_date) : null,
+                    reactivation_date: recalced.reactivation_date ? new Date(recalced.reactivation_date) : null,
+                    updated_at: new Date()
+                  }
+                }
+              }
+            });
+          }
+        });
+        if (staleUpdates.length > 0) {
+          await merchantUsersCol.bulkWrite(staleUpdates);
+          console.log(`[listUsers] Auto-healed ${staleUpdates.length} stale merchant record(s)`);
+        }
+      } catch (healErr) {
+        console.error("[listUsers] Async heal error:", healErr.message);
+      }
+    });
 
     res.json({
       success: true,
