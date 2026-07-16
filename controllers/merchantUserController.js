@@ -79,57 +79,61 @@ function calculateMerchantMetrics(merchant, orders = []) {
     type = "Historical Merchant";
   }
 
-  // ── Merchant Status: based on successful order activity ───────────────────
-  if (completedOrders.length === 0) {
-    // No successful orders at all — keep manual pre-sale status
-    if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
-      status = "Not Contacted";
-    }
+  // ── Merchant Status: based on successful order activity or manual override ───────────────────
+  if (merchant.is_status_manual) {
+    // Keep manually set status as is
   } else {
-    // There are successful orders — determine dormant vs active vs reactivated
-    const mostRecentSuccessDate = new Date(last_delivery_date);
-
-    if (mostRecentSuccessDate < sixMonthsAgo) {
-      // No successful order in the past 6 months → Dormant
-      status = "Dormant";
-    } else {
-      // Has a successful order within the last 6 months — check for reactivation
-      // Reactivation = a successful order came after a 6-month gap of inactivity
-      let hasReactivation = false;
-      let lastReactivationTime = null;
-      let reactivationCompletedIndex = -1;
-
-      for (let i = 0; i < completedOrders.length; i++) {
-        const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
-        const prevDate = i === 0
-          ? regDate
-          : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
-
-        const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
-
-        if (gapDays >= 180) {
-          hasReactivation = true;
-          lastReactivationTime = currentDate;
-          reactivationCompletedIndex = i;
-        }
+    if (completedOrders.length === 0) {
+      // No successful orders at all — keep manual pre-sale status
+      if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
+        status = "Not Contacted";
       }
+    } else {
+      // There are successful orders — determine dormant vs active vs reactivated
+      const mostRecentSuccessDate = new Date(last_delivery_date);
 
-      if (hasReactivation) {
-        reactivation_date = lastReactivationTime;
-        type = "Reactivated Merchant";
-
-        // Count successful orders AFTER the last reactivation point
-        const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
-        // successfulAfterReactivation === 1 means only the reactivating order itself
-        // Becomes "Active" after the 3rd successful order post-reactivation (index offset: 1st=1, 2nd=2, 3rd+=3)
-        if (successfulAfterReactivation >= 3) {
-          status = "Active";
-        } else {
-          status = "Reactivated";
-        }
+      if (mostRecentSuccessDate < sixMonthsAgo) {
+        // No successful order in the past 6 months → Dormant
+        status = "Dormant";
       } else {
-        // No reactivation gap — normal continuous activity
-        status = "Active";
+        // Has a successful order within the last 6 months — check for reactivation
+        // Reactivation = a successful order came after a 6-month gap of inactivity
+        let hasReactivation = false;
+        let lastReactivationTime = null;
+        let reactivationCompletedIndex = -1;
+
+        for (let i = 0; i < completedOrders.length; i++) {
+          const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
+          const prevDate = i === 0
+            ? regDate
+            : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
+
+          const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
+
+          if (gapDays >= 180) {
+            hasReactivation = true;
+            lastReactivationTime = currentDate;
+            reactivationCompletedIndex = i;
+          }
+        }
+
+        if (hasReactivation) {
+          reactivation_date = lastReactivationTime;
+          type = "Reactivated Merchant";
+
+          // Count successful orders AFTER the last reactivation point
+          const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
+          // successfulAfterReactivation === 1 means only the reactivating order itself
+          // Becomes "Active" after the 3rd successful order post-reactivation (index offset: 1st=1, 2nd=2, 3rd+=3)
+          if (successfulAfterReactivation >= 3) {
+            status = "Active";
+          } else {
+            status = "Reactivated";
+          }
+        } else {
+          // No reactivation gap — normal continuous activity
+          status = "Active";
+        }
       }
     }
   }
@@ -139,6 +143,7 @@ function calculateMerchantMetrics(merchant, orders = []) {
     _id: String(merchant._id),
     merchant_status: status,
     merchant_type: type,
+    is_status_manual: !!merchant.is_status_manual,
     registration_date: merchant.registration_date || merchant.created_at || null,
     reactivation_date,
     activation_date,
@@ -159,12 +164,13 @@ exports.listUsers = async (req, res) => {
       date_type, start_date, end_date
     } = req.query;
 
-    // merchant_status and merchant_type are COMPUTED fields (derived from order history).
+    // merchant_status, merchant_type, and last_delivery_date are COMPUTED fields (derived from order history).
     // They must NOT be used as DB-level filters because DB values can be stale.
     // They are applied in-memory after live recalculation below.
     const hasComputedFilter =
       (merchant_status && merchant_status !== "all") ||
-      (merchant_type && merchant_type !== "all");
+      (merchant_type && merchant_type !== "all") ||
+      (date_type === "last_delivery_date" && (start_date || end_date));
 
     // Build DB filter — only stable stored fields, never computed ones
     const andClauses = [];
@@ -204,8 +210,6 @@ exports.listUsers = async (req, res) => {
         andClauses.push({ activation_date: dateFilter });
       } else if (date_type === "reactivation_date") {
         andClauses.push({ reactivation_date: dateFilter });
-      } else if (date_type === "last_delivery_date") {
-        andClauses.push({ last_delivery_date: dateFilter });
       }
     }
 
@@ -291,6 +295,19 @@ exports.listUsers = async (req, res) => {
     }
     if (merchant_type && merchant_type !== "all") {
       filtered = filtered.filter(u => u.merchant_type === merchant_type);
+    }
+    if (date_type === "last_delivery_date" && (start_date || end_date)) {
+      const start = start_date ? new Date(start_date) : null;
+      const end = end_date ? new Date(end_date) : null;
+      if (end) end.setHours(23, 59, 59, 999);
+
+      filtered = filtered.filter(u => {
+        if (!u.last_delivery_date) return false;
+        const d = new Date(u.last_delivery_date);
+        if (start && d < start) return false;
+        if (end && d > end) return false;
+        return true;
+      });
     }
 
     // Paginate after in-memory filter (only needed when computed filter is active)
@@ -392,6 +409,7 @@ exports.createUser = async (req, res) => {
       sales_agent_id: sales_agent_id ? sales_agent_id.trim() : "",
       merchant_status: merchant_status || "Not Contacted",
       merchant_type: merchant_type || "New Merchant",
+      is_status_manual: !!merchant_status,
       registration_date: registration_date ? new Date(registration_date) : new Date(),
       user_source: "manually_added", // Distinguish manually added users
       created_at: new Date(),
@@ -434,7 +452,10 @@ exports.updateUser = async (req, res) => {
     if (category !== undefined) $set.category = category.trim();
     if (location !== undefined) $set.location = location.trim();
     if (sales_agent_id !== undefined) $set.sales_agent_id = sales_agent_id.trim();
-    if (merchant_status !== undefined) $set.merchant_status = merchant_status;
+    if (merchant_status !== undefined) {
+      $set.merchant_status = merchant_status;
+      $set.is_status_manual = true;
+    }
     if (merchant_type !== undefined) $set.merchant_type = merchant_type;
     if (registration_date !== undefined) $set.registration_date = registration_date ? new Date(registration_date) : null;
 
@@ -451,19 +472,16 @@ exports.updateUser = async (req, res) => {
     if (!updatedUser) return res.status(404).json({ success: false, error: "User not found" });
 
     // Determine if we should preserve manually set status
-    // If merchant_status or merchant_type was explicitly changed in this update, preserve it
     const statusWasManuallyChanged = merchant_status !== undefined || merchant_type !== undefined;
 
-    if (phone !== undefined || name !== undefined || role !== undefined) {
-      const oldNorm = normalizePhone(oldUser.phone);
-      const newNorm = normalizePhone(updatedUser.phone);
-      if (oldNorm !== newNorm) {
-        // Recalculate metrics for the old phone as it no longer has these orders
-        await syncMerchantMetricsForPhone(oldNorm);
-      }
-      // Pass preserveManualStatus=true if status was manually changed
-      await syncMerchantMetricsForPhone(newNorm, updatedUser.name, updatedUser.role, statusWasManuallyChanged);
+    // Recalculate metrics on updates to keep them consistent
+    const oldNorm = normalizePhone(oldUser.phone);
+    const newNorm = normalizePhone(updatedUser.phone);
+    if (oldNorm !== newNorm) {
+      // Recalculate metrics for the old phone as it no longer has these orders
+      await syncMerchantMetricsForPhone(oldNorm);
     }
+    await syncMerchantMetricsForPhone(newNorm, updatedUser.name, updatedUser.role, statusWasManuallyChanged);
 
     const finalUser = await merchantUsersCol.findOne({ _id });
     res.json({ success: true, user: cleanUser(finalUser) });
@@ -799,11 +817,15 @@ const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = nu
       updated_at: new Date()
     };
 
-    // Only update status/type if preserveManualStatus is false
-    // This allows HR to manually override status without auto-calculation interference
-    if (!preserveManualStatus) {
+    // Only update status/type if preserveManualStatus is false AND merchant has no manual override
+    if (!preserveManualStatus && !merchant.is_status_manual) {
       updateFields.merchant_status = metrics.merchant_status;
       updateFields.merchant_type = metrics.merchant_type;
+      updateFields.is_status_manual = false;
+    } else if (preserveManualStatus) {
+      updateFields.merchant_status = metrics.merchant_status;
+      updateFields.merchant_type = metrics.merchant_type;
+      updateFields.is_status_manual = true;
     }
 
     await merchantUsersCol.updateOne(
