@@ -79,6 +79,13 @@ function calculateMerchantMetrics(merchant, orders = []) {
     type = "Historical Merchant";
   }
 
+  // Normalize manual status values case-insensitively
+  const validManualStatuses = ["Not Contacted", "Contacted", "Interested", "Dormant"];
+  const foundStatus = validManualStatuses.find(s => s.toLowerCase() === status.toLowerCase());
+  if (foundStatus) {
+    status = foundStatus;
+  }
+
   // ── Merchant Status: based on successful order activity or manual override ───────────────────
   if (merchant.is_status_manual) {
     // Keep manually set status as is
@@ -291,7 +298,7 @@ exports.listUsers = async (req, res) => {
     // Apply computed filters in memory (always accurate, never stale)
     let filtered = recalculated;
     if (merchant_status && merchant_status !== "all") {
-      filtered = filtered.filter(u => u.merchant_status === merchant_status);
+      filtered = filtered.filter(u => u.merchant_status && u.merchant_status.toLowerCase() === merchant_status.toLowerCase());
     }
     if (merchant_type && merchant_type !== "all") {
       filtered = filtered.filter(u => u.merchant_type === merchant_type);
