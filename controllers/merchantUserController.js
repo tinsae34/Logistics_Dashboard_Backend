@@ -204,6 +204,8 @@ exports.listUsers = async (req, res) => {
         andClauses.push({ activation_date: dateFilter });
       } else if (date_type === "reactivation_date") {
         andClauses.push({ reactivation_date: dateFilter });
+      } else if (date_type === "last_delivery_date") {
+        andClauses.push({ last_delivery_date: dateFilter });
       }
     }
 
