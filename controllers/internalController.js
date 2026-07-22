@@ -345,16 +345,25 @@ module.exports = (io) => {
 
       // 1. Fetch only drivers who are online and marked as outsource
       // Note: Adjust the 'type' field name or 'outsource' value based on your actual MongoDB schema definition
+      const order = delivery_id ? await collections.ordersCol.findOne({ _id: safeObjectId(delivery_id) }) : null;
+      const rejectedDriverIds = (order?.rejected_driver_ids || []).map(id => String(id));
+
       const outsourceDrivers = await collections.driversCol.find({
         is_online: true,
         driver_type: "outsource"
       }).toArray();
 
-      const driverIds = outsourceDrivers.map(d => d._id.toString());
+      const driverIds = outsourceDrivers
+        .map(d => d._id.toString())
+        .filter(id => !rejectedDriverIds.includes(id));
 
       if (driverIds.length === 0) {
-        console.log(`⚠️ No online outsource drivers found for delivery ${delivery_id}`);
-        return res.status(404).json({ success: false, message: "No online outsource drivers found!" });
+        console.log(`⚠️ No available outsource drivers found (or all rejected) for delivery ${delivery_id}`);
+        if (order) {
+          await collections.ordersCol.updateOne({ _id: order._id }, { $set: { broadcast_expired: true } });
+          io.emit("order_status_updated", { _id: order._id.toString(), order_id: order._id.toString(), broadcast_expired: true });
+        }
+        return res.status(404).json({ success: false, message: "No available outsource drivers found!" });
       }
 
       console.log(`📢 Sending broadcast to ${driverIds.length} outsource drivers...`);
@@ -393,6 +402,7 @@ module.exports = (io) => {
         return res.status(404).json({ success: false, message: "Order not found" });
       }
 
+      const rejectedDriverIds = (order.rejected_driver_ids || []).map(id => String(id));
       let resolvedDriverIds = driver_ids;
 
       if (!Array.isArray(resolvedDriverIds) || resolvedDriverIds.length === 0) {
@@ -442,8 +452,13 @@ module.exports = (io) => {
         }
       }
 
+      // Filter out any driver who has rejected this order
+      resolvedDriverIds = (resolvedDriverIds || []).filter(id => !rejectedDriverIds.includes(String(id)));
+
       if (resolvedDriverIds.length === 0) {
-        return res.status(404).json({ success: false, message: "No nearby online drivers found to notify!" });
+        await collections.ordersCol.updateOne({ _id }, { $set: { broadcast_expired: true } });
+        io.emit("order_status_updated", { _id: _id.toString(), order_id: _id.toString(), broadcast_expired: true });
+        return res.status(404).json({ success: false, message: "No available online drivers found to notify!" });
       }
 
       // Safe Native Calculation for Addis Ababa Time Zone (UTC+3)

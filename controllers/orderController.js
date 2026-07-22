@@ -327,55 +327,11 @@ module.exports = (io) => {
       broadcastUpdate(io, sanitizedOrder);
       emitStatusUpdate(io, sanitizedOrder);
 
-      // ── Wallet deduction for outsource/walkman drivers on completion ──
+      // ── Wallet deduction handled by Python (deduct_commission in wallet.py = 15% of price) ──
+      // Node.js does NOT deduct here to avoid double-deduction. Python fires deduct_commission
+      // via fire_and_forget after complete_order, which calls /api/drivers/wallet/update on Node.
       if (status === "successful" && order.assigned_driver_id) {
-        try {
-          const deductionAmount = parseFloat(
-            process.env.WALLET_DEDUCTION_PER_DELIVERY || "10"
-          );
-          const driverObjId = safeObjectId(order.assigned_driver_id.toString());
-
-          if (driverObjId) {
-            const driver = await collections.driversCol.findOne(
-              { _id: driverObjId },
-              { projection: { driver_type: 1, balance: 1, name: 1 } }
-            );
-
-            const isWalletDriver =
-              driver &&
-              ["outsource", "walkman", "walk man"].includes(
-                (driver.driver_type || "").toLowerCase()
-              );
-
-            if (isWalletDriver) {
-              const updatedDriver = await collections.driversCol.findOneAndUpdate(
-                { _id: driverObjId },
-                { $inc: { balance: -deductionAmount } },
-                { returnDocument: "after" }
-              );
-
-              const newBalance = (updatedDriver.value || updatedDriver)?.balance ?? 0;
-
-              const walletPayload = {
-                driver_id: driverObjId.toString(),
-                balance: newBalance,
-                deducted: deductionAmount,
-                reason: "delivery_commission",
-                updated_at: new Date(),
-              };
-
-              io.emit("wallet_updated", walletPayload);
-              io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
-
-              console.log(
-                `💸 Wallet deducted ${deductionAmount} ETB from driver ${driver.name} (${driverObjId}). New balance: ${newBalance} ETB`
-              );
-            }
-          }
-        } catch (walletErr) {
-          // Non-fatal — order is already marked successful, just log
-          console.error("⚠️ Wallet deduction failed (order still completed):", walletErr.message);
-        }
+        console.log(`ℹ️ Order ${order._id} marked successful — wallet deduction handled by Python backend.`);
       }
 
       // ── Wallet REFUND: dispatcher reverted a completed order to unsuccessful ──

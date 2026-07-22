@@ -134,8 +134,9 @@ module.exports = (io) => {
       // Sync to Python backend
       try {
         const axios = require("axios");
+        const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
         await axios.post(
-          "https://driverappserver-production.up.railway.app/api/internal/wallet_update",
+          `${PYTHON_URL}/api/internal/wallet_update`,
           { driver_id: _id.toString(), balance: sanitizedBalance },
           {
             headers: { "x-internal-key": process.env.INTERNAL_KEY || "tolo_internal_secret_2024" },
