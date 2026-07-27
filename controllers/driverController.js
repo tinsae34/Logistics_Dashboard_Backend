@@ -8,7 +8,7 @@ module.exports = (io) => {
       const drivers = await collections.driversCol.find({}, {
         projection: {
           name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
-          driver_type: 1, last_token_update: 1, is_working_today: 1,
+          driver_type: 1, vehicle_type: 1, last_token_update: 1, is_working_today: 1,
           latitude: 1, longitude: 1, last_location_update: 1, last_seen: 1,
           last_heartbeat: 1, speed: 1, heading: 1
         }
@@ -51,7 +51,7 @@ module.exports = (io) => {
 
   const addDriver = async (req, res) => {
     try {
-      const { name, phone, vehicle_plate, driver_type } = req.body;
+      const { name, phone, vehicle_plate, driver_type, vehicle_type } = req.body;
       if (!name || !phone) {
         return res.status(400).json({ error: "Name and Phone are required" });
       }
@@ -60,6 +60,7 @@ module.exports = (io) => {
         name, phone,
         vehicle_plate: vehicle_plate || "N/A",
         driver_type: driver_type || "official",
+        vehicle_type: vehicle_type || "motorcycle",
         createdAt: new Date(),
       };
 
@@ -73,11 +74,11 @@ module.exports = (io) => {
   const editDriver = async (req, res) => {
     try {
       const { id } = req.params;
-      const { name, phone, vehicle_plate, driver_type } = req.body;
+      const { name, phone, vehicle_plate, driver_type, vehicle_type } = req.body;
 
       const result = await collections.driversCol.updateOne(
         { _id: new ObjectId(id) },
-        { $set: { name, phone, vehicle_plate, driver_type, updatedAt: new Date() } }
+        { $set: { name, phone, vehicle_plate, driver_type, vehicle_type, updatedAt: new Date() } }
       );
 
       if (result.matchedCount === 0) {
