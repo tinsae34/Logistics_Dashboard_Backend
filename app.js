@@ -28,7 +28,6 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
-app.options("*", cors(corsOptions));
 
 // ✅ Response time tracking
 app.use(responseTime((req, res, time) => {
