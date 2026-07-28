@@ -10,6 +10,7 @@ const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => req.method === "OPTIONS",
+  validate: { trustProxy: false },
   message: {
     error: "Too many requests from this IP, please try again after 15 minutes",
   },
@@ -25,6 +26,7 @@ const authLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => req.method === "OPTIONS",
+  validate: { trustProxy: false },
   message: {
     error: "Too many login attempts, please try again after 15 minutes",
   },

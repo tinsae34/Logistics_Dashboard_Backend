@@ -19,23 +19,8 @@ app.use(helmet({
 }));
 
 // ✅ CORS configuration
-const allowedOrigins = [
-  "https://front1-production-a03b.up.railway.app",
-  process.env.FRONTEND_URL,
-  "http://localhost:5173",
-  "http://localhost:3000"
-].filter(Boolean);
-
 const corsOptions = {
-  origin: (origin, callback) => {
-    // Allow requests with no origin (like mobile apps, curl, postman, server-to-server)
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin) || origin.endsWith(".up.railway.app")) {
-      return callback(null, true);
-    }
-    // Fallback: reflect request origin to prevent preflight block
-    return callback(null, true);
-  },
+  origin: true, // Dynamically reflects request origin (supports credentials: true)
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "x-internal-key", "Accept", "Origin"],
   credentials: true,
