@@ -12,6 +12,7 @@ module.exports = (io) => {
 
   // Protected Admin routes
   router.put("/api/drivers/edit/:id", authenticate, ctrl.editDriver);
+  router.patch("/api/drivers/:id/dispatch", authenticate, ctrl.toggleDispatch);
   router.delete("/api/drivers/:id", authenticate, ctrl.deleteDriver);
   router.post("/api/drivers/wallet/update", authenticateEither, ctrl.walletUpdate);
 

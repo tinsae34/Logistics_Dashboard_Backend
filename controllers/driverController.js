@@ -8,7 +8,7 @@ module.exports = (io) => {
       const drivers = await collections.driversCol.find({}, {
         projection: {
           name: 1, phone: 1, vehicle_plate: 1, is_online: 1, balance: 1,
-          driver_type: 1, vehicle_type: 1, last_token_update: 1, is_working_today: 1,
+          driver_type: 1, vehicle_type: 1, hidden_from_dispatch: 1, last_token_update: 1, is_working_today: 1,
           latitude: 1, longitude: 1, last_location_update: 1, last_seen: 1,
           last_heartbeat: 1, speed: 1, heading: 1
         }
@@ -74,11 +74,11 @@ module.exports = (io) => {
   const editDriver = async (req, res) => {
     try {
       const { id } = req.params;
-      const { name, phone, vehicle_plate, driver_type, vehicle_type } = req.body;
+      const { name, phone, vehicle_plate, driver_type, vehicle_type, hidden_from_dispatch } = req.body;
 
       const result = await collections.driversCol.updateOne(
         { _id: new ObjectId(id) },
-        { $set: { name, phone, vehicle_plate, driver_type, vehicle_type, updatedAt: new Date() } }
+        { $set: { name, phone, vehicle_plate, driver_type, vehicle_type, hidden_from_dispatch: !!hidden_from_dispatch, updatedAt: new Date() } }
       );
 
       if (result.matchedCount === 0) {
@@ -101,6 +101,22 @@ module.exports = (io) => {
       res.json({ message: "Driver deleted" });
     } catch (err) {
       res.status(500).json({ error: "Delete failed" });
+    }
+  };
+
+  // Toggle hidden_from_dispatch without requiring the full edit form
+  const toggleDispatch = async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { hidden_from_dispatch } = req.body;
+      const result = await collections.driversCol.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: { hidden_from_dispatch: !!hidden_from_dispatch, updatedAt: new Date() } }
+      );
+      if (result.matchedCount === 0) return res.status(404).json({ error: "Driver not found" });
+      res.json({ success: true, hidden_from_dispatch: !!hidden_from_dispatch });
+    } catch (err) {
+      res.status(500).json({ error: "Toggle failed" });
     }
   };
 
@@ -348,7 +364,7 @@ module.exports = (io) => {
   };
 
   return {
-    getDrivers, getDriversWithStatus, addDriver, editDriver, deleteDriver,
+    getDrivers, getDriversWithStatus, addDriver, editDriver, deleteDriver, toggleDispatch,
     walletUpdate, walletBalance, registerToken, getNearbyDrivers,
   };
 };
