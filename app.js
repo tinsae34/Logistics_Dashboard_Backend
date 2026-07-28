@@ -19,11 +19,31 @@ app.use(helmet({
 }));
 
 // ✅ CORS configuration
-app.use(cors({
-  origin: "https://front1-production-a03b.up.railway.app", // No trailing slash
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  credentials: true
-}));
+const allowedOrigins = [
+  "https://front1-production-a03b.up.railway.app",
+  process.env.FRONTEND_URL,
+  "http://localhost:5173",
+  "http://localhost:3000"
+].filter(Boolean);
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests with no origin (like mobile apps, curl, postman, server-to-server)
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin) || origin.endsWith(".up.railway.app")) {
+      return callback(null, true);
+    }
+    // Fallback: reflect request origin to prevent preflight block
+    return callback(null, true);
+  },
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "x-internal-key", "Accept", "Origin"],
+  credentials: true,
+  optionsSuccessStatus: 200
+};
+
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 
 // ✅ Response time tracking
 app.use(responseTime((req, res, time) => {
@@ -49,7 +69,7 @@ app.use(express.json());
 app.use(apiLimiter);
 
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: "https://front1-production-a03b.up.railway.app", credentials: true } });
+const io = new Server(server, { cors: corsOptions });
 
 app.use(errorHandler);
 

@@ -9,6 +9,7 @@ const apiLimiter = rateLimit({
   max: 5000, // Increased from 100 to 5000
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.method === "OPTIONS",
   message: {
     error: "Too many requests from this IP, please try again after 15 minutes",
   },
@@ -23,6 +24,7 @@ const authLimiter = rateLimit({
   max: 30, // Increased from 10 to 30
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.method === "OPTIONS",
   message: {
     error: "Too many login attempts, please try again after 15 minutes",
   },
