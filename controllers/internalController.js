@@ -343,9 +343,17 @@ module.exports = (io) => {
 
       console.log(`📢 Finding all online outsource drivers for delivery ${delivery_id}...`);
 
-      // 1. Fetch only drivers who are online and marked as outsource
+       // 1. Fetch only drivers who are online and marked as outsource
       // Note: Adjust the 'type' field name or 'outsource' value based on your actual MongoDB schema definition
-      const order = delivery_id ? await collections.ordersCol.findOne({ _id: safeObjectId(delivery_id) }) : null;
+      let order = delivery_id ? await collections.ordersCol.findOne({ _id: safeObjectId(delivery_id) }) : null;
+      if (order && req.body.reset_rejections) {
+        await collections.ordersCol.updateOne(
+          { _id: order._id },
+          { $set: { rejected_driver_ids: [], rejected_by_drivers: [], broadcast_expired: false } }
+        );
+        order = await collections.ordersCol.findOne({ _id: order._id });
+      }
+
       const rejectedDriverIds = (order?.rejected_driver_ids || []).map(id => String(id));
 
       const outsourceDrivers = await collections.driversCol.find({
@@ -397,9 +405,17 @@ module.exports = (io) => {
         return res.status(400).json({ success: false, message: "Invalid delivery_id format" });
       }
 
-      const order = await collections.ordersCol.findOne({ _id });
+      let order = await collections.ordersCol.findOne({ _id });
       if (!order) {
         return res.status(404).json({ success: false, message: "Order not found" });
+      }
+
+      if (req.body.reset_rejections) {
+        await collections.ordersCol.updateOne(
+          { _id },
+          { $set: { rejected_driver_ids: [], rejected_by_drivers: [], broadcast_expired: false } }
+        );
+        order = await collections.ordersCol.findOne({ _id });
       }
 
       const rejectedDriverIds = (order.rejected_driver_ids || []).map(id => String(id));

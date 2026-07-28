@@ -478,6 +478,9 @@ module.exports = (io) => {
         assigned_driver_id: driverObjectId,
         assigned_driver_name: driver.name,
         status: "pending",
+        rejected_driver_ids: [],
+        rejected_by_drivers: [],
+        broadcast_expired: false
       };
 
       const updateResult = await collections.ordersCol.updateOne(
