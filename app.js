@@ -14,7 +14,7 @@ app.set("trust proxy", 1);
 app.use(helmet());
 app.use(cors({
     origin: "https://front1-production-a03b.up.railway.app/",
-    methods: ["GET", "POST", "PUT", "DELETE", "PATCH"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true
 }));
 
