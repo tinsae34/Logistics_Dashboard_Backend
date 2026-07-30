@@ -1,7 +1,7 @@
 const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, normalizePhone } = require("../utils/helpers");
+const { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, normalizePhone, processWalletDeduction, processWalletRefund } = require("../utils/helpers");
 const { getAddisTime } = require("../utils/time");
 const { sendPushNotification } = require("../services/firebaseService");
 const { generateOrderId } = require("../utils/orderIdGenerator");
@@ -327,97 +327,25 @@ module.exports = (io) => {
       broadcastUpdate(io, sanitizedOrder);
       emitStatusUpdate(io, sanitizedOrder);
 
-      // ── Wallet deduction handled by Python (deduct_commission in wallet.py = 15% of price) ──
-      // Node.js does NOT deduct here to avoid double-deduction. Python fires deduct_commission
-      // via fire_and_forget after complete_order, which calls /api/drivers/wallet/update on Node.
-      if (status === "successful" && order.assigned_driver_id) {
-        console.log(`ℹ️ Order ${order._id} marked successful — wallet deduction handled by Python backend.`);
-      }
-
-      // ── Wallet REFUND: dispatcher reverted a completed order to unsuccessful ──
       const prevStatusClean = (previousStatus || "").toLowerCase();
       const newStatusClean = (status || "").toLowerCase();
 
-      console.log(`[REFUND_DEBUG] Checking transition: ${prevStatusClean} -> ${newStatusClean}`);
-      console.log(`[REFUND_DEBUG] Driver ID: ${order.assigned_driver_id}`);
+      // ── Wallet DEDUCTION on completion ──
+      if ((newStatusClean === "successful" || newStatusClean === "delivered") && order.assigned_driver_id) {
+        processWalletDeduction(order, collections, io).catch((err) =>
+          console.error("⚠️ Wallet deduction error in updateDeliveryStatus:", err)
+        );
+      }
 
-      const isActuallyReverting =
-        newStatusClean === "unsuccessful" &&
-        (prevStatusClean === "successful" || prevStatusClean === "delivered");
+      // ── Wallet REFUND on order reversal ──
+      const isReverting =
+        ["unsuccessful", "canceled", "rejected"].includes(newStatusClean) &&
+        (prevStatusClean === "successful" || prevStatusClean === "delivered" || order.commission_deducted === true);
 
-      if (isActuallyReverting && order.assigned_driver_id) {
-        console.log(`[REFUND_DEBUG] Transition valid. Attempting refund...`);
-        try {
-          const driverObjId = safeObjectId(order.assigned_driver_id.toString());
-          if (driverObjId) {
-            const driver = await collections.driversCol.findOne(
-              { _id: driverObjId },
-              { projection: { driver_type: 1, balance: 1, name: 1 } }
-            );
-            if (driver) {
-              console.log(`[REFUND_DEBUG] Driver found: ${driver.name}, Type: ${driver.driver_type}`);
-            } else {
-              console.log(`[REFUND_DEBUG] Driver NOT found in DB for ID: ${driverObjId}`);
-            }
-
-            const isWalletDriver =
-              driver &&
-              ["outsource", "walkman", "walk man"].includes(
-                (driver.driver_type || "").toLowerCase()
-              );
-
-            if (isWalletDriver) {
-              // Calculate refund amount: 15% of order price (to match Python deduction)
-              const orderPrice = parseFloat(order.price || 0);
-              const refundAmount = orderPrice > 0
-                ? Math.round(orderPrice * 0.15 * 100) / 100
-                : parseFloat(process.env.WALLET_DEDUCTION_PER_DELIVERY || "10");
-
-              console.log(`[REFUND_DEBUG] Refunding ${refundAmount} ETB (Price: ${orderPrice})`);
-
-              const updatedDriver = await collections.driversCol.findOneAndUpdate(
-                { _id: driverObjId },
-                { $inc: { balance: refundAmount } }, // REFUND: add back
-                { returnDocument: "after" }
-              );
-
-              const newBalance = (updatedDriver.value || updatedDriver)?.balance ?? 0;
-
-              const walletPayload = {
-                driver_id: driverObjId.toString(),
-                balance: newBalance,
-                refunded: refundAmount,
-                reason: "unsuccessful_order_refund",
-                updated_at: new Date(),
-              };
-
-              io.emit("wallet_updated", walletPayload);
-              io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
-
-              // ── Sync with Python backend so Driver App socket hears it ──
-              try {
-                const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "http://localhost:5000").replace(/\/+$/, "");
-                const internalKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
-
-                await axios.post(`${PYTHON_URL}/api/internal/wallet_update`, {
-                  driver_id: driverObjId.toString(),
-                  balance: newBalance
-                }, {
-                  headers: { "x-internal-key": internalKey }
-                });
-                console.log(`[REFUND_SYNC] Notified Python backend for driver ${driverObjId}`);
-              } catch (syncErr) {
-                console.error(`[REFUND_SYNC] Failed to notify Python backend:`, syncErr.message);
-              }
-
-              console.log(
-                `💰 [REFUND] ${refundAmount} ETB added back to ${driver.name} (${driverObjId}) for order ${order._id}`
-              );
-            }
-          }
-        } catch (refundErr) {
-          console.error("⚠️ Wallet refund failed:", refundErr.message);
-        }
+      if (isReverting && order.assigned_driver_id) {
+        processWalletRefund(order, collections, io).catch((err) =>
+          console.error("⚠️ Wallet refund error in updateDeliveryStatus:", err)
+        );
       }
 
       res.json(sanitizedOrder);

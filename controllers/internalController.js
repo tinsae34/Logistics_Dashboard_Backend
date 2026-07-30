@@ -1,7 +1,7 @@
 const { ObjectId } = require("mongodb");
 const axios = require("axios");
 const { collections } = require("../config/db");
-const { safeObjectId, broadcastUpdate, emitStatusUpdate } = require("../utils/helpers");
+const { safeObjectId, broadcastUpdate, emitStatusUpdate, processWalletDeduction, processWalletRefund } = require("../utils/helpers");
 const { getPubClient } = require("../config/redis");
 
 const PYTHON_BACKEND_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
@@ -40,6 +40,14 @@ module.exports = (io) => {
 
         broadcastUpdate(io, sanitized);
         emitStatusUpdate(io, sanitized);
+
+        const cleanStatus = (sanitized.status || "").toLowerCase();
+        if ((cleanStatus === "delivered" || cleanStatus === "successful") && sanitized.assigned_driver_id) {
+          processWalletDeduction(sanitized, collections, io).catch(console.error);
+        } else if (["unsuccessful", "canceled", "rejected"].includes(cleanStatus) && sanitized.assigned_driver_id) {
+          processWalletRefund(sanitized, collections, io).catch(console.error);
+        }
+
         console.log(`✅ Status Sync Success: ${order_id} -> ${updates.status}`);
       } else {
         console.warn(`⚠️ Status Sync: Order ${order_id} not found in DB. Emitting lightweight update.`);

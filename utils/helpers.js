@@ -103,4 +103,165 @@ const normalizePhone = (phone) => {
   return clean;
 };
 
-module.exports = { safeObjectId, resolveOrderId, broadcastUpdate, emitStatusUpdate, emitDriverStatusUpdate, normalizePhone };
+const axios = require("axios");
+
+const isWalletDriver = (driverType) => {
+  if (!driverType) return false;
+  const dt = String(driverType).toLowerCase().replace(/_/g, " ").trim();
+  return ["outsource", "out source", "walkman", "walk man"].includes(dt);
+};
+
+/**
+ * Deduct 15% commission from driver wallet for completed/delivered/successful order.
+ * Idempotent: checks order.commission_deducted flag to avoid double deduction.
+ */
+const processWalletDeduction = async (order, collections, io) => {
+  if (!order || !order.assigned_driver_id) return null;
+  const price = parseFloat(order.price || 0);
+  if (price <= 0) return null;
+
+  const orderId = safeObjectId(order._id);
+  if (!orderId) return null;
+
+  const deduction = Math.round(price * 0.15 * 100) / 100;
+
+  // Atomically set commission_deducted = true if not already true
+  const updateRes = await collections.ordersCol.findOneAndUpdate(
+    { _id: orderId, commission_deducted: { $ne: true } },
+    { $set: { commission_deducted: true, commission_amount: deduction, commission_deducted_at: new Date() } },
+    { returnDocument: "after" }
+  );
+
+  const updatedOrder = updateRes?.value || updateRes;
+  if (!updatedOrder || updatedOrder.commission_deducted !== true) {
+    return null;
+  }
+
+  const driverObjId = safeObjectId(order.assigned_driver_id);
+  if (!driverObjId) return null;
+
+  const driver = await collections.driversCol.findOne(
+    { _id: driverObjId },
+    { projection: { driver_type: 1, balance: 1, name: 1 } }
+  );
+
+  if (driver && isWalletDriver(driver.driver_type)) {
+    const updatedDriver = await collections.driversCol.findOneAndUpdate(
+      { _id: driverObjId },
+      { $inc: { balance: -deduction } },
+      { returnDocument: "after" }
+    );
+
+    const newBalance = (updatedDriver?.value || updatedDriver)?.balance ?? 0;
+    const walletPayload = {
+      driver_id: driverObjId.toString(),
+      balance: newBalance,
+      deducted: deduction,
+      order_id: orderId.toString(),
+      reason: "order_commission_deduction",
+      updated_at: new Date(),
+    };
+
+    if (io) {
+      io.emit("wallet_updated", walletPayload);
+      io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
+    }
+
+    try {
+      const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
+      const internalKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
+      await axios.post(
+        `${PYTHON_URL}/api/internal/wallet_update`,
+        { driver_id: driverObjId.toString(), balance: newBalance },
+        { headers: { "x-internal-key": internalKey }, timeout: 3000 }
+      );
+      console.log(`💸 [DEDUCTION] ${deduction} ETB deducted from ${driver.name} (${driverObjId}) for order ${orderId}`);
+    } catch (syncErr) {
+      console.error(`⚠️ Failed to notify Python backend of wallet deduction:`, syncErr.message);
+    }
+    return newBalance;
+  }
+  return null;
+};
+
+/**
+ * Refund commission to driver wallet if order was completed and then reverted to unsuccessful/canceled/rejected.
+ * Idempotent: checks order.commission_deducted === true before refunding.
+ */
+const processWalletRefund = async (order, collections, io) => {
+  if (!order || !order.assigned_driver_id) return null;
+  const orderId = safeObjectId(order._id);
+  if (!orderId) return null;
+
+  const updateRes = await collections.ordersCol.findOneAndUpdate(
+    { _id: orderId, commission_deducted: true },
+    { $set: { commission_deducted: false, refunded: true, refunded_at: new Date() } },
+    { returnDocument: "before" }
+  );
+
+  const prevOrder = updateRes?.value || updateRes;
+  if (!prevOrder || prevOrder.commission_deducted !== true) {
+    return null;
+  }
+
+  const refundAmount = prevOrder.commission_amount || (Math.round(parseFloat(order.price || 0) * 0.15 * 100) / 100);
+  if (refundAmount <= 0) return null;
+
+  const driverObjId = safeObjectId(order.assigned_driver_id);
+  if (!driverObjId) return null;
+
+  const driver = await collections.driversCol.findOne(
+    { _id: driverObjId },
+    { projection: { driver_type: 1, balance: 1, name: 1 } }
+  );
+
+  if (driver && isWalletDriver(driver.driver_type)) {
+    const updatedDriver = await collections.driversCol.findOneAndUpdate(
+      { _id: driverObjId },
+      { $inc: { balance: refundAmount } },
+      { returnDocument: "after" }
+    );
+
+    const newBalance = (updatedDriver?.value || updatedDriver)?.balance ?? 0;
+    const walletPayload = {
+      driver_id: driverObjId.toString(),
+      balance: newBalance,
+      refunded: refundAmount,
+      order_id: orderId.toString(),
+      reason: "unsuccessful_order_refund",
+      updated_at: new Date(),
+    };
+
+    if (io) {
+      io.emit("wallet_updated", walletPayload);
+      io.to(driverObjId.toString()).emit("wallet_updated", walletPayload);
+    }
+
+    try {
+      const PYTHON_URL = (process.env.PYTHON_BACKEND_URL || "https://driverappserver-production.up.railway.app").replace(/\/+$/, "");
+      const internalKey = process.env.INTERNAL_KEY || "tolo_internal_secret_2024";
+      await axios.post(
+        `${PYTHON_URL}/api/internal/wallet_update`,
+        { driver_id: driverObjId.toString(), balance: newBalance },
+        { headers: { "x-internal-key": internalKey }, timeout: 3000 }
+      );
+      console.log(`💰 [REFUND] ${refundAmount} ETB refunded to ${driver.name} (${driverObjId}) for order ${orderId}`);
+    } catch (syncErr) {
+      console.error(`⚠️ Failed to notify Python backend of wallet refund:`, syncErr.message);
+    }
+    return newBalance;
+  }
+  return null;
+};
+
+module.exports = {
+  safeObjectId,
+  resolveOrderId,
+  broadcastUpdate,
+  emitStatusUpdate,
+  emitDriverStatusUpdate,
+  normalizePhone,
+  isWalletDriver,
+  processWalletDeduction,
+  processWalletRefund,
+};

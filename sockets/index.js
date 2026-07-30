@@ -6,6 +6,8 @@ const {
   safeObjectId,
   broadcastUpdate,
   emitStatusUpdate,
+  processWalletDeduction,
+  processWalletRefund,
 } = require("../utils/helpers");
 const SocketBatcher = require("../utils/socketBatcher");
 
@@ -275,6 +277,13 @@ function registerSocketHandlers(io) {
             driver_id: sanitized.assigned_driver_id.toString(),
             accepted_at: sanitized.accepted_at || now
           });
+        }
+
+        const cleanStatus = (status || "").toLowerCase();
+        if ((cleanStatus === "delivered" || cleanStatus === "successful") && sanitized.assigned_driver_id) {
+          processWalletDeduction(sanitized, collections, io).catch(console.error);
+        } else if (["unsuccessful", "canceled", "rejected"].includes(cleanStatus) && sanitized.assigned_driver_id) {
+          processWalletRefund(sanitized, collections, io).catch(console.error);
         }
 
         ack?.({ success: true });
