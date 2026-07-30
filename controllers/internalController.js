@@ -344,15 +344,14 @@ module.exports = (io) => {
   // Broadcast delivery ONLY to online OUTSOURCE drivers
   const broadcastToAllDrivers = async (req, res) => {
     try {
-      const { delivery_id } = req.body;
+      const { delivery_id, vehicle_type } = req.body;
       if (!delivery_id) {
         return res.status(400).json({ success: false, message: "Missing delivery_id" });
       }
 
-      console.log(`📢 Finding all online outsource drivers for delivery ${delivery_id}...`);
+      const vehicleLabel = vehicle_type ? `[${vehicle_type}]` : "[all vehicles]";
+      console.log(`📢 Finding online outsource drivers ${vehicleLabel} for delivery ${delivery_id}...`);
 
-       // 1. Fetch only drivers who are online and marked as outsource
-      // Note: Adjust the 'type' field name or 'outsource' value based on your actual MongoDB schema definition
       let order = delivery_id ? await collections.ordersCol.findOne({ _id: safeObjectId(delivery_id) }) : null;
       if (order && req.body.reset_rejections) {
         await collections.ordersCol.updateOne(
@@ -364,27 +363,30 @@ module.exports = (io) => {
 
       const rejectedDriverIds = (order?.rejected_driver_ids || []).map(id => String(id));
 
-      const outsourceDrivers = await collections.driversCol.find({
-        is_online: true,
-        driver_type: "outsource"
-      }).toArray();
+      // Build query — always outsource + online; optionally filter by vehicle_type
+      const driverQuery = { is_online: true, driver_type: "outsource" };
+      if (vehicle_type && (vehicle_type === "motorcycle" || vehicle_type === "bicycle")) {
+        driverQuery.vehicle_type = vehicle_type;
+      }
+
+      const outsourceDrivers = await collections.driversCol.find(driverQuery).toArray();
 
       const driverIds = outsourceDrivers
         .map(d => d._id.toString())
         .filter(id => !rejectedDriverIds.includes(id));
 
       if (driverIds.length === 0) {
-        console.log(`⚠️ No available outsource drivers found (or all rejected) for delivery ${delivery_id}`);
+        console.log(`⚠️ No available outsource drivers ${vehicleLabel} found (or all rejected) for delivery ${delivery_id}`);
         if (order) {
           await collections.ordersCol.updateOne({ _id: order._id }, { $set: { broadcast_expired: true } });
           io.emit("order_status_updated", { _id: order._id.toString(), order_id: order._id.toString(), broadcast_expired: true });
         }
-        return res.status(404).json({ success: false, message: "No available outsource drivers found!" });
+        return res.status(404).json({ success: false, message: `No available outsource ${vehicle_type || ""} drivers found!` });
       }
 
-      console.log(`📢 Sending broadcast to ${driverIds.length} outsource drivers...`);
+      console.log(`📢 Sending broadcast to ${driverIds.length} outsource ${vehicleLabel} drivers...`);
 
-      // 2. Forward the filtered list to the targeted Python internal endpoint
+      // Forward the filtered list to the Python internal endpoint
       const response = await axios.post(
         `${PYTHON_BACKEND_URL}/api/internal/notify_nearby_drivers`,
         { delivery_id, driver_ids: driverIds },
@@ -392,7 +394,7 @@ module.exports = (io) => {
       );
 
       const count = response.data?.notified_count ?? 0;
-      console.log(`✅ Broadcast sent to ${count} outsource drivers for delivery ${delivery_id}`);
+      console.log(`✅ Broadcast sent to ${count} outsource ${vehicleLabel} drivers for delivery ${delivery_id}`);
       return res.json({ success: true, notified_count: count, driver_ids: driverIds });
     } catch (error) {
       console.error("❌ Broadcast to outsource drivers failed:", error.message);
@@ -478,6 +480,23 @@ module.exports = (io) => {
 
       // Filter out any driver who has rejected this order
       resolvedDriverIds = (resolvedDriverIds || []).filter(id => !rejectedDriverIds.includes(String(id)));
+
+      // ── Vehicle-type filter ──────────────────────────────────────────────
+      const { vehicle_type } = req.body;
+      if (vehicle_type && (vehicle_type === "motorcycle" || vehicle_type === "bicycle") && resolvedDriverIds.length > 0) {
+        // Re-check the DB for only matching vehicle_type among resolved IDs
+        const { ObjectId } = require("mongodb");
+        const safeIds = resolvedDriverIds
+          .map(id => { try { return new ObjectId(id); } catch { return null; } })
+          .filter(Boolean);
+        const matchingDrivers = await collections.driversCol.find(
+          { _id: { $in: safeIds }, vehicle_type }
+        ).project({ _id: 1 }).toArray();
+        const matchingSet = new Set(matchingDrivers.map(d => d._id.toString()));
+        resolvedDriverIds = resolvedDriverIds.filter(id => matchingSet.has(String(id)));
+        console.log(`🔍 Vehicle filter [${vehicle_type}]: ${resolvedDriverIds.length} drivers match`);
+      }
+      // ────────────────────────────────────────────────────────────────────
 
       if (resolvedDriverIds.length === 0) {
         await collections.ordersCol.updateOne({ _id }, { $set: { broadcast_expired: true } });
