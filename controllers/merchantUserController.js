@@ -21,6 +21,24 @@ function generateMerchantId(role) {
   return `${prefix}-${rand}`;
 }
 
+function getPhoneVariants(phoneStr) {
+  if (!phoneStr) return [];
+  const clean = String(phoneStr).trim().replace(/[^\d+]/g, "");
+  const norm = normalizePhone(clean);
+  const variants = new Set();
+  if (clean) variants.add(clean);
+  if (norm) {
+    variants.add(norm); // +2519...
+    if (norm.startsWith("+251")) {
+      const withoutPlus = norm.slice(1); // 2519...
+      const zeroPrefix = "0" + norm.slice(4); // 09...
+      variants.add(withoutPlus);
+      variants.add(zeroPrefix);
+    }
+  }
+  return Array.from(variants);
+}
+
 function calculateMerchantMetrics(merchant, orders = []) {
   if (!merchant) return null;
   const now = new Date();
@@ -168,7 +186,8 @@ exports.listUsers = async (req, res) => {
       search, role, page = 1, limit = 50,
       merchant_id, merchant_type, merchant_status,
       sales_agent_id, location, phone, name,
-      date_type, start_date, end_date
+      date_type, start_date, end_date,
+      followup_status, interest_level, escalation, dormancy_reason
     } = req.query;
 
     // merchant_status, merchant_type, and last_delivery_date are COMPUTED fields (derived from order history).
@@ -186,6 +205,11 @@ exports.listUsers = async (req, res) => {
     if (merchant_id) andClauses.push({ merchant_id: { $regex: merchant_id, $options: "i" } });
     if (sales_agent_id) andClauses.push({ sales_agent_id: { $regex: sales_agent_id, $options: "i" } });
     if (location) andClauses.push({ location: { $regex: location, $options: "i" } });
+
+    if (followup_status && followup_status !== "all") andClauses.push({ followup_status });
+    if (interest_level && interest_level !== "all") andClauses.push({ interest_level });
+    if (escalation && escalation !== "all") andClauses.push({ escalation });
+    if (dormancy_reason) andClauses.push({ dormancy_reason: { $regex: dormancy_reason, $options: "i" } });
 
     if (phone) {
       const normedPhone = normalizePhone(phone);
@@ -217,6 +241,8 @@ exports.listUsers = async (req, res) => {
         andClauses.push({ activation_date: dateFilter });
       } else if (date_type === "reactivation_date") {
         andClauses.push({ reactivation_date: dateFilter });
+      } else if (date_type === "followup_date") {
+        andClauses.push({ followup_date: dateFilter });
       }
     }
 
@@ -226,7 +252,7 @@ exports.listUsers = async (req, res) => {
       const searchOr = [
         { name: re }, { business_name: re }, { phone: re },
         { merchant_id: re }, { category: re }, { location: re },
-        { sales_agent_id: re }
+        { sales_agent_id: re }, { dormancy_reason: re }
       ];
       if (normalizedSearch && normalizedSearch !== search) {
         const escapedNorm = normalizedSearch.replace(/[+*?^$()|{}[\]\\]/g, "\\$&");
@@ -238,9 +264,6 @@ exports.listUsers = async (req, res) => {
     const dbFilter = andClauses.length === 0 ? {} : andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
 
     // ── Fetch + Recalculate ──────────────────────────────────────────────────
-    // When a computed filter is active we must fetch ALL docs matching the DB
-    // filter, recalculate live, apply the computed filter in memory, then paginate.
-    // Without a computed filter we only fetch the requested page.
     const pageNum = Number(page);
     const pageSize = Number(limit);
     const skip = (pageNum - 1) * pageSize;
@@ -261,26 +284,34 @@ exports.listUsers = async (req, res) => {
         .toArray();
     }
 
-    // Batch-fetch orders for all fetched users
-    const phones = allUsers.map(u => (u.phone || "").trim()).filter(Boolean);
-    const ordersByPhone = {};
-    if (phones.length > 0) {
+    // Batch-fetch orders for all fetched users using phone variations
+    const allPhoneVariants = new Set();
+    for (const u of allUsers) {
+      const variants = getPhoneVariants(u.phone);
+      variants.forEach(v => allPhoneVariants.add(v));
+    }
+
+    const ordersByNormPhone = {};
+    if (allPhoneVariants.size > 0) {
+      const variantsArr = Array.from(allPhoneVariants);
       const batchOrders = await ordersCol.find(
-        { sender_phone: { $in: phones } },
-        { projection: { sender_phone: 1, status: 1, price: 1, createdAt: 1, timestamp: 1, completed_at: 1 } }
+        { $or: [{ sender_phone: { $in: variantsArr } }, { receiver_phone: { $in: variantsArr } }] },
+        { projection: { sender_phone: 1, receiver_phone: 1, status: 1, price: 1, createdAt: 1, timestamp: 1, completed_at: 1 } }
       ).toArray();
+
       for (const o of batchOrders) {
-        const p = (o.sender_phone || "").trim();
-        if (!p) continue;
-        if (!ordersByPhone[p]) ordersByPhone[p] = [];
-        ordersByPhone[p].push(o);
+        const normSender = o.sender_phone ? normalizePhone(o.sender_phone) : null;
+        if (normSender) {
+          if (!ordersByNormPhone[normSender]) ordersByNormPhone[normSender] = [];
+          ordersByNormPhone[normSender].push(o);
+        }
       }
     }
 
     // Recalculate every user's metrics live
     const recalculated = allUsers.map(u => {
-      const p = (u.phone || "").trim();
-      const uOrders = p ? (ordersByPhone[p] || []) : [];
+      const normP = normalizePhone(u.phone);
+      const uOrders = normP ? (ordersByNormPhone[normP] || []) : [];
       const recalc = calculateMerchantMetrics(u, uOrders);
       return {
         ...u,
@@ -391,7 +422,8 @@ exports.createUser = async (req, res) => {
     const {
       name, phone, role, merchant_id,
       business_name, category, location, sales_agent_id,
-      merchant_status, merchant_type, registration_date
+      merchant_status, merchant_type, registration_date,
+      followup_date, dormancy_reason, interest_level, escalation, followup_status
     } = req.body;
 
     if (!name || !phone || !role) {
@@ -418,6 +450,11 @@ exports.createUser = async (req, res) => {
       merchant_type: merchant_type || "New Merchant",
       is_status_manual: !!merchant_status,
       registration_date: registration_date ? new Date(registration_date) : new Date(),
+      followup_date: followup_date ? new Date(followup_date) : null,
+      dormancy_reason: dormancy_reason ? dormancy_reason.trim() : "",
+      interest_level: interest_level || "Medium",
+      escalation: escalation || "None",
+      followup_status: followup_status || "Pending",
       user_source: "manually_added", // Distinguish manually added users
       created_at: new Date(),
       created_by: req.user?.email || "hr",
@@ -446,7 +483,8 @@ exports.updateUser = async (req, res) => {
     const {
       name, phone, role, merchant_id,
       business_name, category, location, sales_agent_id,
-      merchant_status, merchant_type, registration_date
+      merchant_status, merchant_type, registration_date,
+      followup_date, dormancy_reason, interest_level, escalation, followup_status
     } = req.body;
 
     const $set = { updated_at: new Date() };
@@ -465,6 +503,11 @@ exports.updateUser = async (req, res) => {
     }
     if (merchant_type !== undefined) $set.merchant_type = merchant_type;
     if (registration_date !== undefined) $set.registration_date = registration_date ? new Date(registration_date) : null;
+    if (followup_date !== undefined) $set.followup_date = followup_date ? new Date(followup_date) : null;
+    if (dormancy_reason !== undefined) $set.dormancy_reason = dormancy_reason.trim();
+    if (interest_level !== undefined) $set.interest_level = interest_level;
+    if (escalation !== undefined) $set.escalation = escalation;
+    if (followup_status !== undefined) $set.followup_status = followup_status;
 
     const oldUser = await merchantUsersCol.findOne({ _id });
     if (!oldUser) return res.status(404).json({ success: false, error: "User not found" });
@@ -529,13 +572,13 @@ exports.getUserAnalytics = async (req, res) => {
     const user = await merchantUsersCol.findOne({ _id });
     if (!user) return res.status(404).json({ success: false, error: "User not found" });
 
-    const normalizedPhone = normalizePhone(user.phone);
+    const phoneVariants = getPhoneVariants(user.phone);
 
     // Query orders as sender and receiver in parallel
     const [asSender, asReceiver] = await Promise.all([
-      ordersCol.find({ sender_phone: normalizedPhone })
+      ordersCol.find({ sender_phone: { $in: phoneVariants } })
         .sort({ createdAt: -1 }).limit(200).toArray(),
-      ordersCol.find({ receiver_phone: normalizedPhone })
+      ordersCol.find({ receiver_phone: { $in: phoneVariants } })
         .sort({ createdAt: -1 }).limit(200).toArray(),
     ]);
 
@@ -776,13 +819,14 @@ const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = nu
   if (!normalizedPhone) return null;
 
   const { merchantUsersCol, ordersCol } = collections;
+  const phoneVariants = getPhoneVariants(phone);
 
   // 1. Fetch user by phone
-  let merchant = await merchantUsersCol.findOne({ phone: normalizedPhone });
+  let merchant = await merchantUsersCol.findOne({ phone: { $in: phoneVariants } });
 
-  // 2. Fetch all orders for this phone
-  const asSender = await ordersCol.find({ sender_phone: normalizedPhone }).toArray();
-  const asReceiver = await ordersCol.find({ receiver_phone: normalizedPhone }).toArray();
+  // 2. Fetch all orders for this phone using variants
+  const asSender = await ordersCol.find({ sender_phone: { $in: phoneVariants } }).toArray();
+  const asReceiver = await ordersCol.find({ receiver_phone: { $in: phoneVariants } }).toArray();
 
   // Determine role dynamically based on order participation
   let role = roleHint || (merchant ? merchant.role : "sender");
