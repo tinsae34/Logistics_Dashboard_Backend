@@ -104,57 +104,57 @@ function calculateMerchantMetrics(merchant, orders = []) {
     status = foundStatus;
   }
 
-  // ── Merchant Status: based on successful order activity or manual pre-sale lead status ───
-  if (completedOrders.length === 0) {
-    // No successful orders at all — keep manual pre-sale status ("Not Contacted", "Contacted", "Interested")
-    if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
-      status = "Not Contacted";
+  // ── Merchant Status: based on recent order activity or active outreach lead status ───
+  const hasRecentOrder = completedOrders.length > 0 && new Date(last_delivery_date) >= sixMonthsAgo;
+
+  if (hasRecentOrder) {
+    // Has a successful order within the last 6 months — calculate Active vs Reactivated from order activity
+    let hasReactivation = false;
+    let lastReactivationTime = null;
+    let reactivationCompletedIndex = -1;
+
+    for (let i = 0; i < completedOrders.length; i++) {
+      const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
+      const prevDate = i === 0
+        ? regDate
+        : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
+
+      const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
+
+      if (gapDays >= 180) {
+        hasReactivation = true;
+        lastReactivationTime = currentDate;
+        reactivationCompletedIndex = i;
+      }
+    }
+
+    if (hasReactivation) {
+      reactivation_date = lastReactivationTime;
+      type = "Reactivated Merchant";
+
+      // Count successful orders AFTER the last reactivation point
+      const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
+      // Becomes "Active" after the 3rd successful order post-reactivation
+      if (successfulAfterReactivation >= 3) {
+        status = "Active";
+      } else {
+        status = "Reactivated";
+      }
+    } else {
+      // No reactivation gap — normal continuous activity
+      status = "Active";
     }
   } else {
-    // There are successful orders — status MUST be calculated from order activity (Active vs Reactivated vs Dormant)
-    const mostRecentSuccessDate = new Date(last_delivery_date);
-
-    if (mostRecentSuccessDate < sixMonthsAgo) {
-      // No successful order in the past 6 months → Dormant
+    // No successful order in the past 6 months (or 0 orders at all)
+    // If the merchant was manually updated to an active outreach status ("Contacted" or "Interested"), PRESERVE IT!
+    if (["Contacted", "Interested"].includes(status)) {
+      // Keep "Contacted" or "Interested" so sales agents can track outreach & follow-ups
+    } else if (completedOrders.length > 0) {
+      // Has old completed orders (> 6 months ago) and no active outreach status -> Dormant
       status = "Dormant";
     } else {
-      // Has a successful order within the last 6 months — check for reactivation
-      // Reactivation = a successful order came after a 6-month gap of inactivity
-      let hasReactivation = false;
-      let lastReactivationTime = null;
-      let reactivationCompletedIndex = -1;
-
-      for (let i = 0; i < completedOrders.length; i++) {
-        const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
-        const prevDate = i === 0
-          ? regDate
-          : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
-
-        const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
-
-        if (gapDays >= 180) {
-          hasReactivation = true;
-          lastReactivationTime = currentDate;
-          reactivationCompletedIndex = i;
-        }
-      }
-
-      if (hasReactivation) {
-        reactivation_date = lastReactivationTime;
-        type = "Reactivated Merchant";
-
-        // Count successful orders AFTER the last reactivation point
-        const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
-        // Becomes "Active" after the 3rd successful order post-reactivation
-        if (successfulAfterReactivation >= 3) {
-          status = "Active";
-        } else {
-          status = "Reactivated";
-        }
-      } else {
-        // No reactivation gap — normal continuous activity
-        status = "Active";
-      }
+      // 0 completed orders and no active outreach status -> Not Contacted
+      status = "Not Contacted";
     }
   }
 
