@@ -104,57 +104,63 @@ function calculateMerchantMetrics(merchant, orders = []) {
     status = foundStatus;
   }
 
-  // ── Merchant Status: based on recent order activity or active outreach lead status ───
-  const hasRecentOrder = completedOrders.length > 0 && new Date(last_delivery_date) >= sixMonthsAgo;
-
-  if (hasRecentOrder) {
-    // Has a successful order within the last 6 months — calculate Active vs Reactivated from order activity
-    let hasReactivation = false;
-    let lastReactivationTime = null;
-    let reactivationCompletedIndex = -1;
-
-    for (let i = 0; i < completedOrders.length; i++) {
-      const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
-      const prevDate = i === 0
-        ? regDate
-        : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
-
-      const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
-
-      if (gapDays >= 180) {
-        hasReactivation = true;
-        lastReactivationTime = currentDate;
-        reactivationCompletedIndex = i;
-      }
-    }
-
-    if (hasReactivation) {
-      reactivation_date = lastReactivationTime;
-      type = "Reactivated Merchant";
-
-      // Count successful orders AFTER the last reactivation point
-      const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
-      // Becomes "Active" after the 3rd successful order post-reactivation
-      if (successfulAfterReactivation >= 3) {
-        status = "Active";
-      } else {
-        status = "Reactivated";
-      }
-    } else {
-      // No reactivation gap — normal continuous activity
-      status = "Active";
+  // ── Merchant Status: based on successful order activity or manual pre-sale lead status ───
+  if (completedOrders.length === 0) {
+    // No successful orders at all — keep manual pre-sale status ("Not Contacted", "Contacted", "Interested")
+    if (!["Not Contacted", "Contacted", "Interested"].includes(status)) {
+      status = "Not Contacted";
     }
   } else {
-    // No successful order in the past 6 months (or 0 orders at all)
-    // If the merchant was manually updated to an active outreach status ("Contacted" or "Interested"), PRESERVE IT!
-    if (["Contacted", "Interested"].includes(status)) {
-      // Keep "Contacted" or "Interested" so sales agents can track outreach & follow-ups
-    } else if (completedOrders.length > 0) {
-      // Has old completed orders (> 6 months ago) and no active outreach status -> Dormant
-      status = "Dormant";
+    // There are successful orders — determine status from order activity
+    const mostRecentSuccessDate = new Date(last_delivery_date);
+
+    if (mostRecentSuccessDate < sixMonthsAgo) {
+      // No successful order in the past 6 months — normally Dormant.
+      // BUT: if HR has already re-engaged the merchant (set Contacted/Interested)
+      // preserve that re-engagement status so the effort isn't wiped out.
+      if (["Contacted", "Interested"].includes(status)) {
+        // Keep the HR-set lead status — merchant is being re-engaged
+      } else {
+        status = "Dormant";
+      }
     } else {
-      // 0 completed orders and no active outreach status -> Not Contacted
-      status = "Not Contacted";
+      // Has a successful order within the last 6 months — check for reactivation
+      // Reactivation = a successful order came after a 6-month gap of inactivity
+      let hasReactivation = false;
+      let lastReactivationTime = null;
+      let reactivationCompletedIndex = -1;
+
+      for (let i = 0; i < completedOrders.length; i++) {
+        const currentDate = new Date(completedOrders[i].completed_at || completedOrders[i].createdAt || completedOrders[i].timestamp);
+        const prevDate = i === 0
+          ? regDate
+          : new Date(completedOrders[i - 1].completed_at || completedOrders[i - 1].createdAt || completedOrders[i - 1].timestamp);
+
+        const gapDays = (currentDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24);
+
+        if (gapDays >= 180) {
+          hasReactivation = true;
+          lastReactivationTime = currentDate;
+          reactivationCompletedIndex = i;
+        }
+      }
+
+      if (hasReactivation) {
+        reactivation_date = lastReactivationTime;
+        type = "Reactivated Merchant";
+
+        // Count successful orders AFTER the last reactivation point
+        const successfulAfterReactivation = completedOrders.length - reactivationCompletedIndex;
+        // Becomes "Active" after the 3rd successful order post-reactivation
+        if (successfulAfterReactivation >= 3) {
+          status = "Active";
+        } else {
+          status = "Reactivated";
+        }
+      } else {
+        // No reactivation gap — normal continuous activity
+        status = "Active";
+      }
     }
   }
 
@@ -494,7 +500,9 @@ exports.updateUser = async (req, res) => {
     if (sales_agent_id !== undefined) $set.sales_agent_id = sales_agent_id.trim();
     if (merchant_status !== undefined) {
       $set.merchant_status = merchant_status;
-      $set.is_status_manual = false;
+      // Mark as manually set so order-sync does not immediately override it back.
+      // The flag is cleared automatically the moment a new order completes.
+      $set.is_status_manual = true;
     }
     if (merchant_type !== undefined) $set.merchant_type = merchant_type;
     if (registration_date !== undefined) $set.registration_date = registration_date ? new Date(registration_date) : null;
@@ -852,10 +860,27 @@ const syncMerchantMetricsForPhone = async (phone, nameHint = null, roleHint = nu
 
   if (merchant) {
     // Update existing merchant document
+    const computedStatus = metrics.merchant_status;
+    const computedType   = metrics.merchant_type;
+
+    // If HR manually set a re-engagement lead status (Contacted / Interested)
+    // AND order activity would push it back to Dormant, preserve the HR status.
+    // The flag is cleared once order activity moves the merchant to Active/Reactivated.
+    const isHrReengagement =
+      merchant.is_status_manual &&
+      ["Contacted", "Interested"].includes(merchant.merchant_status) &&
+      computedStatus === "Dormant";
+
+    const finalStatus = isHrReengagement ? merchant.merchant_status : computedStatus;
+    const finalType   = isHrReengagement ? merchant.merchant_type   : computedType;
+    // Clear the manual flag once the merchant actually becomes Active/Reactivated via orders
+    const clearManual = ["Active", "Reactivated"].includes(computedStatus);
+
     const updateFields = {
       role,
-      merchant_status: metrics.merchant_status,
-      merchant_type: metrics.merchant_type,
+      merchant_status: finalStatus,
+      merchant_type:   finalType,
+      ...(clearManual ? { is_status_manual: false } : {}),
       registration_date: metrics.registration_date ? new Date(metrics.registration_date) : null,
       activation_date: metrics.activation_date ? new Date(metrics.activation_date) : null,
       reactivation_date: metrics.reactivation_date ? new Date(metrics.reactivation_date) : null,
