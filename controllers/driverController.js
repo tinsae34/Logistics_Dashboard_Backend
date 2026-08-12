@@ -14,35 +14,61 @@ module.exports = (io) => {
         }
       }).toArray();
 
-      // Enrich with Redis real-time state
+      // ✅ FIX: Enrich with Redis real-time state using individual GET calls
       const redis = require("../config/redis").getPubClient();
       if (redis && drivers.length > 0) {
         try {
-          const presenceKeys = drivers.map(d => `driver_presence:${d._id}`);
-          const heartbeatKeys = drivers.map(d => `driver_heartbeat:${d._id}`);
+          console.log(`🔍 Checking Redis presence for ${drivers.length} drivers...`);
 
-          const [presences, heartbeats] = await Promise.all([
-            redis.mGet(presenceKeys),
-            redis.mGet(heartbeatKeys)
-          ]);
+          // Check each driver individually (more reliable than mGet)
+          const presenceChecks = await Promise.all(
+            drivers.map(async (d) => {
+              try {
+                const presenceKey = `driver_presence:${d._id}`;
+                const heartbeatKey = `driver_heartbeat:${d._id}`;
 
-          drivers.forEach((d, index) => {
-            if (presences[index]) {
-              d.is_online = true;
-            } else {
-              d.is_online = false;
-            }
-            if (heartbeats[index]) {
-              d.last_heartbeat = new Date(heartbeats[index]);
+                const [presence, heartbeat] = await Promise.all([
+                  redis.get(presenceKey),
+                  redis.get(heartbeatKey)
+                ]);
+
+                return {
+                  driverId: String(d._id),
+                  is_online: !!presence,
+                  last_heartbeat: heartbeat || null
+                };
+              } catch (err) {
+                console.warn(`⚠️ Redis check failed for driver ${d._id}:`, err.message);
+                return { driverId: String(d._id), is_online: d.is_online, last_heartbeat: null };
+              }
+            })
+          );
+
+          // Apply Redis status to drivers
+          drivers.forEach((d) => {
+            const check = presenceChecks.find(c => c.driverId === String(d._id));
+            if (check) {
+              d.is_online = check.is_online;
+              if (check.last_heartbeat) {
+                d.last_heartbeat = new Date(check.last_heartbeat);
+              }
             }
           });
+
+          const onlineCount = drivers.filter(d => d.is_online).length;
+          console.log(`✅ Redis sync: ${onlineCount}/${drivers.length} drivers online`);
+
         } catch (redisErr) {
           console.error("❌ Redis enrichment failed in getDrivers:", redisErr.message);
+          // Fallback to MongoDB status
         }
+      } else if (!redis) {
+        console.warn("⚠️ Redis not available, using MongoDB status (may be stale)");
       }
 
       res.json(drivers.map(d => ({ ...d, _id: d._id.toString() })));
     } catch (err) {
+      console.error("❌ getDrivers error:", err);
       res.status(500).json({ error: "Failed to fetch drivers" });
     }
   };

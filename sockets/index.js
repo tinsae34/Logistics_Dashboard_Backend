@@ -53,9 +53,54 @@ function registerSocketHandlers(io) {
     }
 
     // Explicit room overrides requested by dashboard elements
-    socket.on("join_admin", () => {
+    socket.on("join_admin", async () => {
       socket.join("admin_room");
       console.log(`🎟️ Explicit dashboard request: joined admin_room channel.`);
+
+      // ✅ NEW: Send current driver status snapshot to newly connected dashboard
+      try {
+        const drivers = await collections.driversCol.find({}, {
+          projection: { _id: 1, name: 1, is_online: 1, last_seen: 1, last_heartbeat: 1 }
+        }).toArray();
+
+        // Check Redis for real-time status
+        const redis = getPubClient();
+        if (redis && drivers.length > 0) {
+          const statusChecks = await Promise.all(
+            drivers.map(async (d) => {
+              try {
+                const presence = await redis.get(`driver_presence:${d._id}`);
+                return {
+                  driver_id: String(d._id),
+                  driverId: String(d._id),
+                  is_online: !!presence,
+                  status: presence ? "online" : "offline",
+                  last_seen: d.last_seen ? d.last_seen.toISOString() : null,
+                  last_heartbeat: d.last_heartbeat ? d.last_heartbeat.toISOString() : null
+                };
+              } catch (err) {
+                return {
+                  driver_id: String(d._id),
+                  driverId: String(d._id),
+                  is_online: d.is_online,
+                  status: d.is_online ? "online" : "offline",
+                  last_seen: d.last_seen ? d.last_seen.toISOString() : null,
+                  last_heartbeat: d.last_heartbeat ? d.last_heartbeat.toISOString() : null
+                };
+              }
+            })
+          );
+
+          // Send initial status snapshot to THIS socket only
+          statusChecks.forEach(status => {
+            socket.emit("driver_status_updated", status);
+          });
+
+          console.log(`📊 Sent initial status for ${statusChecks.length} drivers to dashboard ${socket.id} (${statusChecks.filter(s => s.is_online).length} online)`);
+        }
+      } catch (err) {
+        console.error("❌ Failed to send initial driver status:", err);
+      }
     });
 
     socket.on("join_driver", (driverId) => {
