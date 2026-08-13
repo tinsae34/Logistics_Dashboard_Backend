@@ -152,8 +152,11 @@ module.exports = (io) => {
     }
   };
 
-  // Real-time location relay called by Python Flask
+  // Real-time location relay called by Python Flask (FALLBACK ONLY - should be rare)
+  // Primary path: Python → Redis Stream → Node.js Stream Consumer
   const driverLocation = async (req, res) => {
+    console.warn("⚠️ HTTP location fallback triggered (stream consumer may be processing slowly or Redis stream failed)");
+
     try {
       const { driver_id, latitude, longitude, accuracy, timestamp, speed, heading } = req.body;
       if (!driver_id || latitude == null || longitude == null) {
@@ -161,13 +164,14 @@ module.exports = (io) => {
       }
 
       if (accuracy != null && parseFloat(accuracy) > 100.0) {
-        console.log(`📡 [driverLocation] Discarded low-accuracy coordinate fix for driver ${driver_id} (${accuracy}m)`);
+        console.log(`📡 [HTTP Fallback] Discarded low-accuracy coordinate fix for driver ${driver_id} (${accuracy}m)`);
         return res.json({ success: true, filtered: true, message: "Filtered due to poor accuracy" });
       }
 
       const ts = timestamp || new Date().toISOString();
       const _id = safeObjectId(driver_id);
 
+      // Write to MongoDB ONLY (stream consumer handles this normally)
       if (_id) {
         const updateDoc = {
           latitude: parseFloat(latitude),
@@ -184,34 +188,17 @@ module.exports = (io) => {
         await collections.driversCol.updateOne(
           { _id },
           { $set: updateDoc }
-        ).catch(e => console.error("❌ Error updating Mongo driver location:", e));
+        ).catch(e => console.error("❌ Error updating Mongo driver location (HTTP fallback):", e));
       }
 
-      const redis = getPubClient();
-      if (redis) {
-        try {
-          // Store location in geospatial index
-          await redis.geoAdd("driver_locations_geo", {
-            longitude: parseFloat(longitude),
-            latitude: parseFloat(latitude),
-            member: String(driver_id)
-          });
+      // ❌ REMOVED: Duplicate Redis writes (Python already writes to Redis)
+      // Redis writes now happen in Python only:
+      // - Python writes to Redis Stream (driver_location_stream)
+      // - Python writes to Redis geospatial index (driver_locations_geo)
+      // - Python writes to driver_location:{id} with TTL
+      // Node.js stream consumer reads from stream and writes to MongoDB
 
-          // Also store detailed location data in separate key for Mini App access
-          const locationData = {
-            latitude: parseFloat(latitude),
-            longitude: parseFloat(longitude),
-            speed: speed != null ? parseFloat(speed) : 0,
-            heading: heading != null ? parseFloat(heading) : 0,
-            accuracy: accuracy != null ? parseFloat(accuracy) : null,
-            timestamp: ts
-          };
-          await redis.setEx(`driver_location:${driver_id}`, 300, JSON.stringify(locationData)); // 5 min TTL
-        } catch (redisErr) {
-          console.error("❌ Redis location storage failed:", redisErr.message);
-        }
-      }
-
+      // Broadcast to dashboard
       io.to("admin_room").emit("driver_location_updated", {
         driver_id: String(driver_id),
         latitude: parseFloat(latitude),
@@ -223,9 +210,9 @@ module.exports = (io) => {
         updated_at: ts,
       });
 
-      res.json({ success: true });
+      res.json({ success: true, fallback: true });
     } catch (err) {
-      console.error("driverLocation error:", err);
+      console.error("driverLocation HTTP fallback error:", err);
       res.status(500).json({ error: "Failed" });
     }
   };

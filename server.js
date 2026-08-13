@@ -5,6 +5,7 @@ const { registerSocketHandlers } = require("./sockets");
 const { startLocationSyncWorker } = require("./workers/locationSync");
 const { startHeartbeatScheduler } = require("./workers/heartbeatScheduler");
 const { startPresenceKeyspaceListener } = require("./workers/presenceKeyspaceListener");
+const { startLocationStreamConsumer } = require("./services/locationStreamConsumer");
 
 // Routes (io is injected where needed for real-time events)
 const orderRoutes = require("./routes/orderRoutes")(io);
@@ -39,13 +40,19 @@ const PORT = process.env.PORT || 5001;
   // 4. Register Socket.IO handlers
   registerSocketHandlers(io);
 
-  // 5. NO WORKERS - Python backend handles driver status
+  // 5. Start Redis Stream consumer for driver locations (eliminates duplicate writes)
+  console.log("🚀 Starting location stream consumer...");
+  startLocationStreamConsumer(io).catch(err => {
+    console.error("❌ Failed to start location stream consumer:", err);
+  });
+
+  // 6. NO WORKERS - Python backend handles driver status
   console.log("⚠️ Node.js workers DISABLED - Python backend handles driver presence");
   // startLocationSyncWorker(collections.driversCol, io);
   // startPresenceKeyspaceListener(collections.driversCol, io);
   // startHeartbeatScheduler(io);
 
-  // 6. Start server
+  // 7. Start server
   server.listen(PORT, () =>
     console.log(`🚀 Server running on port ${PORT}`)
   );
