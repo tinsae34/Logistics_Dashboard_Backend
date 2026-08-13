@@ -25,29 +25,32 @@ async function startLocationStreamConsumer(io) {
         return;
     }
 
-    console.log("🚀 Starting Redis Stream consumer for driver locations...");
+    console.log("🚀 Redis Stream consumer started for driver_location_stream");
 
     // Background processing loop
     (async () => {
         while (isRunning) {
             try {
                 // Read from stream with blocking (1 second timeout)
+                // Using node-redis v4 syntax: xRead expects array of streams
                 const results = await redis.xRead(
-                    { key: "driver_location_stream", id: lastId },
-                    { BLOCK: 1000, COUNT: 100 } // Process up to 100 messages at once
+                    [{ key: "driver_location_stream", id: lastId }],
+                    { BLOCK: 1000, COUNT: 100 }
                 );
 
                 if (!results || results.length === 0) {
                     continue; // No new messages, loop again
                 }
 
-                for (const streamEntry of results) {
-                    const messages = streamEntry.messages;
+                // Results format: [{ name: 'stream_name', messages: [...] }]
+                for (const result of results) {
+                    const { messages } = result;
 
                     for (const message of messages) {
                         lastId = message.id; // Update cursor
 
                         try {
+                            // Message format: { id: '...', message: { data: '...' } }
                             const data = JSON.parse(message.message.data);
                             await processLocationUpdate(data, io);
                         } catch (parseErr) {
@@ -56,11 +59,6 @@ async function startLocationStreamConsumer(io) {
                     }
                 }
             } catch (err) {
-                if (err.message && err.message.includes("NOGROUP")) {
-                    console.log("📝 Creating consumer group for driver location stream...");
-                    // Consumer group doesn't exist yet - this is optional but useful for scaling
-                    continue;
-                }
                 console.error("❌ Redis Stream consumer error:", err.message);
                 await new Promise(resolve => setTimeout(resolve, 5000)); // Wait 5s before retry
             }
@@ -84,8 +82,7 @@ async function processLocationUpdate(data, io) {
 
     // Filter low-accuracy readings
     if (accuracy != null && parseFloat(accuracy) > 100.0) {
-        console.log(`📡 Filtered low-accuracy location for driver ${driver_id} (${accuracy}m)`);
-        return;
+        return; // Silently filter
     }
 
     const _id = safeObjectId(driver_id);
