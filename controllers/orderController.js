@@ -457,6 +457,8 @@ module.exports = (io) => {
 
   const getDeliveries = async (req, res) => {
     try {
+      // Fetch ALL orders (no limit) for call center dashboard
+      // Orders are sorted by newest first (_id descending)
       const docs = await collections.ordersCol
         .find({}, {
           projection: {
@@ -471,7 +473,7 @@ module.exports = (io) => {
           },
         })
         .sort({ _id: -1 })
-        .limit(1000)
+        // NO LIMIT - fetch all orders for comprehensive call center view
         .toArray();
 
       // Transform orders to ensure pickupLocation exists for mini app orders
